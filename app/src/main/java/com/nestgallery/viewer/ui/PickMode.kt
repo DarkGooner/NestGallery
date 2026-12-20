@@ -6,6 +6,16 @@ import android.content.Intent
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.Composable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateListOf
 import androidx.core.content.FileProvider
 import com.nestgallery.viewer.data.DocEntry
@@ -14,8 +24,8 @@ import java.io.File
 /**
  * Another app asked for a photo / video (ACTION_GET_CONTENT or ACTION_PICK, e.g. from Android's photo picker "From
  * your apps" or a chat app's attach button). The whole app works as usual (gallery, explorer, folders, people found by
- * the face scan ...); opening a photo picks it instead: at once for a single pick, or from the viewer's Select button
- * when the caller allows several, with [picked] holding the choice until Done.
+ * the face scan ...), but tapping a photo in any grid selects it instead of opening it ([tap]): a single pick keeps only
+ * the latest one, a multiple pick toggles. [picked] holds the choice until Done in the bottom bar.
  */
 class PickRequest(private val mimeTypes: List<String>, val multiple: Boolean) {
     val picked = mutableStateListOf<File>()
@@ -39,6 +49,16 @@ class PickRequest(private val mimeTypes: List<String>, val multiple: Boolean) {
     }
 
     fun toggle(file: File) { if (!picked.remove(file)) picked.add(file) }
+
+    /** A tap on a photo while picking: single pick = this one replaces the previous, multiple = toggle. */
+    fun tap(entry: DocEntry, context: android.content.Context) {
+        if (!accepts(entry)) {
+            Toast.makeText(context, "The other app asked for $what only", Toast.LENGTH_SHORT).show(); return
+        }
+        if (multiple) toggle(entry.file)
+        else if (entry.file in picked) picked.clear()
+        else { picked.clear(); picked.add(entry.file) }
+    }
 
     companion object {
         /** The pick request in [intent], or null when the app was just opened. */
@@ -94,4 +114,14 @@ fun android.content.Context.hostActivity(): Activity? {
     var c: android.content.Context? = this
     while (c is android.content.ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
     return null
+}
+
+/** On a photo tile while picking for another app: the selection ring / check (and tint when chosen); nothing otherwise. */
+@Composable
+fun BoxScope.PickMark(entry: DocEntry, alignment: Alignment = Alignment.TopStart, padding: Dp = 4.dp) {
+    val pick = LocalPick.current ?: return
+    if (!pick.accepts(entry)) return
+    val on = entry.file in pick.picked
+    if (on) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)))
+    SelectMark(on, onDark = true, modifier = Modifier.align(alignment).padding(padding))
 }

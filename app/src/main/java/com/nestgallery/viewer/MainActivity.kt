@@ -220,14 +220,11 @@ private fun NestGalleryApp() {
         onOpenAbout = { if (screen !is Screen.About) screen = Screen.About(returnTo = screen) }
     )
 
-    // Picking for another app: a single pick returns the tapped photo at once; several are chosen in the viewer.
     val pick = com.nestgallery.viewer.ui.LocalPick.current
     fun openImage(images: List<DocEntry>, index: Int, from: Screen) {
         val entry = images.getOrNull(index) ?: return
-        if (pick != null && !pick.multiple && pick.accepts(entry)) {
-            context.hostActivity()?.returnPicked(listOf(entry.file))
-            return
-        }
+        // picking for another app: a tap selects (the latest one for a single pick) instead of opening the viewer
+        if (pick != null) { pick.tap(entry, context); return }
         screen = Screen.Viewer(images, index, returnTo = from)
     }
 

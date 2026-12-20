@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.gallery
 
+import com.nestgallery.viewer.ui.PickMark
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -302,7 +303,7 @@ private fun MediaCell(item: MediaItem, thumbPx: Int, selecting: Boolean, selecte
         }
         if (selecting) {
             Box(Modifier.align(Alignment.TopStart).padding(6.dp)) { SelectionMark(selected) }
-        }
+        } else PickMark(item.entry, Alignment.TopStart, 6.dp)
     }
 }
 

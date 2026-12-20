@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.face
 
+import com.nestgallery.viewer.ui.PickMark
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
@@ -487,6 +488,6 @@ private fun PersonPhoto(
                 tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp)
             )
-        }
+        } else PickMark(entry, Alignment.TopEnd, 6.dp)
     }
 }

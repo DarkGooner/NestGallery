@@ -186,8 +186,8 @@ fun PickHintBar(pick: PickRequest) {
                 val n = pick.picked.size
                 Text(
                     when {
-                        !pick.multiple -> "Tap one of your ${pick.what} to send it"
-                        n == 0 -> "Open ${pick.what} and tap Select"
+                        n == 0 && !pick.multiple -> "Tap one of your ${pick.what} to select it"
+                        n == 0 -> "Tap ${pick.what} to select them"
                         else -> "$n selected"
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -195,7 +195,7 @@ fun PickHintBar(pick: PickRequest) {
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { context.hostActivity()?.finish() }) { Text("Cancel") }
-                if (pick.multiple) Button(
+                Button(
                     onClick = { context.hostActivity()?.returnPicked(pick.picked.toList()) },
                     enabled = n > 0
                 ) { Text("Done") }

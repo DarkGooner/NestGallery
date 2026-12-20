@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.face
 
+import com.nestgallery.viewer.ui.PickMark
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -793,7 +794,7 @@ fun FolderFaceScreen(
                                     if (selectingResults) {
                                         if (isSel) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)))
                                         SelectMark(isSel, onDark = true, modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
-                                    }
+                                    } else PickMark(entry)
                                 }
                             }
                     }

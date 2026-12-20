@@ -546,7 +546,7 @@ private fun ImageRow(entry: DocEntry, showNames: Boolean, selected: Boolean?, on
             if (selected != null) {
                 if (selected) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)))
                 Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) { SelectMark(selected, onDark = true) }
-            }
+            } else PickMark(entry, Alignment.TopEnd, 10.dp)
         }
         if (showNames) {
             Text(

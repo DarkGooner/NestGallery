@@ -162,7 +162,7 @@ scan; saved results are kept.
 
 **Pick for other apps / share / About (2026-12-20, branch NVIDIA):** `MainActivity` answers ACTION_GET_CONTENT /
 ACTION_PICK (image/*, video/*), so NestGallery shows in other apps' choosers and in Android's photo picker ("From your
-apps"). `ui/PickMode.kt`: every screen works as usual (people from the face scan included); a single pick returns the
+apps"). `ui/PickMode.kt`: every screen works as usual (people from the face scan included); tapping a photo in any grid selects it (check mark; a single pick keeps only the latest, a multiple pick toggles) and the bottom bar's Done returns it. Was: a single pick returned the
 tapped photo at once, a multiple pick uses the viewer's Select + Done; files go back as FileProvider URIs. The viewer
 (photos and videos) has a share button. Three-dot menu -> About: "NestGallery (<branch>) <run>" from BuildConfig
 (`GITHUB_REF_NAME` / `GITHUB_RUN_NUMBER` in CI, git branch + "local" otherwise), repo link. versionCode stays 1 on

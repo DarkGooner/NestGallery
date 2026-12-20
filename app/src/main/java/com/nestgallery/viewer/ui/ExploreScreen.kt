@@ -410,7 +410,7 @@ private fun ExploreImageRow(entry: DocEntry, root: DocEntry, showNames: Boolean,
             if (selected != null) {
                 if (selected) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)))
                 SelectMark(selected, onDark = true, modifier = Modifier.align(Alignment.TopEnd).padding(10.dp))
-            }
+            } else PickMark(entry, Alignment.TopEnd, 10.dp)
         }
         if (showNames) {
             val relDir = remember(entry.file.absolutePath) { relativeDirOf(entry.file, root.file) }

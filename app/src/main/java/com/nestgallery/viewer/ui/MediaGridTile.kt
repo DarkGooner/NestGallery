@@ -179,7 +179,7 @@ fun MediaImageTile(
         if (selected != null) {
             if (selected) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)))
             SelectMark(selected, onDark = true, modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
-        }
+        } else PickMark(entry)
     }
 }
 
