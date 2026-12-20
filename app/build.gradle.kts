@@ -12,8 +12,20 @@ android {
         applicationId = "com.nestgallery.viewer"
         minSdk = 26
         targetSdk = 34
+        // versionCode stays 1 so local and CI builds install over each other (keeping the app's data).
         versionCode = 1
         versionName = "1.0"
+        // Shown in About as "NestGallery (<branch>) <build>": the GitHub Actions branch and run number, or "local".
+        val ciBranch = System.getenv("GITHUB_REF_NAME")
+        val ciRun = System.getenv("GITHUB_RUN_NUMBER")
+        val localBranch = runCatching {
+            providers.exec { commandLine("git", "rev-parse", "--abbrev-ref", "HEAD"); isIgnoreExitValue = true }
+                .standardOutput.asText.get().trim()
+        }.getOrDefault("")
+        val branch = ciBranch?.takeIf { it.isNotBlank() } ?: localBranch.ifBlank { "unknown" }
+        buildConfigField("String", "BUILD_BRANCH", "\"${branch.replace("\"", "")}\"")
+        buildConfigField("String", "BUILD_NUMBER", "\"${ciRun?.takeIf { it.isNotBlank() } ?: "local"}\"")
+        buildConfigField("String", "REPO_URL", "\"https://github.com/DarkGooner/NestGallery\"")
         ndk {
             // 64-bit only: the ONNX Runtime build with Qualcomm's QNN (NPU / GPU) ships arm64-v8a libraries only.
             abiFilters += listOf("arm64-v8a")
@@ -49,6 +61,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

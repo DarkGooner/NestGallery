@@ -160,6 +160,15 @@ when done), gallery Albums / Photos (`MediaLibrary.refresh`: requery, drop missi
 (explorer shield button, gallery menus, Settings hardware section, info-sheet tags); switching off stops a running
 scan; saved results are kept.
 
+**Pick for other apps / share / About (2026-12-20, branch NVIDIA):** `MainActivity` answers ACTION_GET_CONTENT /
+ACTION_PICK (image/*, video/*), so NestGallery shows in other apps' choosers and in Android's photo picker ("From your
+apps"). `ui/PickMode.kt`: every screen works as usual (people from the face scan included); a single pick returns the
+tapped photo at once, a multiple pick uses the viewer's Select + Done; files go back as FileProvider URIs. The viewer
+(photos and videos) has a share button. Three-dot menu -> About: "NestGallery (<branch>) <run>" from BuildConfig
+(`GITHUB_REF_NAME` / `GITHUB_RUN_NUMBER` in CI, git branch + "local" otherwise), repo link. versionCode stays 1 on
+purpose (local and CI builds install over each other). Not tried on a phone; the app lives in a secondary user there,
+so it may only appear in pickers opened inside that user.
+
 ## Eval tooling (tools/face-eval)
 
 See its README. Data in `$FACE_EVAL_DATA` = `%USERPROFILE%\face-eval-data`; venvs `%USERPROFILE%\face-eval-venv`

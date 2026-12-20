@@ -2,7 +2,7 @@ name: Build and Sign APK
 
 on:
   push:
-    branches: [ "main", "face", "NSFW" ]
+    branches: [ "main", "face", "NSFW", "NVIDIA" ]
   workflow_dispatch:
 
 permissions:

@@ -60,6 +60,8 @@ import com.nestgallery.viewer.ui.theme.NestGalleryTheme
 import com.nestgallery.viewer.ui.AppMenuState
 import com.nestgallery.viewer.ui.LocalAppMenu
 import com.nestgallery.viewer.ui.files.FileOpsHost
+import com.nestgallery.viewer.ui.hostActivity
+import com.nestgallery.viewer.ui.returnPicked
 import com.nestgallery.viewer.data.UiPrefs
 import com.nestgallery.viewer.ui.gallery.AlbumScreen
 import com.nestgallery.viewer.ui.gallery.GalleryActions
@@ -67,6 +69,9 @@ import com.nestgallery.viewer.ui.gallery.GalleryHomeScreen
 import com.nestgallery.viewer.ui.gallery.GalleryTab
 import com.nestgallery.viewer.ui.gallery.albumScrollKey
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -81,6 +86,7 @@ private sealed class Screen {
     data class PersonDetail(val personId: Long, val folderPath: String? = null, val returnTo: Screen) : Screen()
     data class FolderNsfw(val root: DocEntry, val files: List<DocEntry>, val returnTo: Screen) : Screen()
     data class Settings(val returnTo: Screen) : Screen()
+    data class About(val returnTo: Screen) : Screen()
     /** The gallery view: Photos / Albums tabs (the tab itself is kept outside, so switching it doesn't crossfade). */
     data object Library : Screen()
     data class Album(val albumId: String, val returnTo: Screen) : Screen()
@@ -139,9 +145,14 @@ class MainActivity : ComponentActivity() {
         com.nestgallery.viewer.data.rpa.RpaFs.init(applicationContext)
         com.nestgallery.viewer.data.rpa.RpaFs.enabled = UiPrefs.getInstance(applicationContext).openArchives
 
+        // opened by another app to pick photos / videos (ACTION_GET_CONTENT / ACTION_PICK), see PickMode.kt
+        val pick = com.nestgallery.viewer.ui.PickRequest.from(intent)
+
         setContent {
             NestGalleryTheme {
-                NestGalleryApp()
+                CompositionLocalProvider(com.nestgallery.viewer.ui.LocalPick provides pick) {
+                    NestGalleryApp()
+                }
             }
         }
     }
@@ -205,8 +216,20 @@ private fun NestGalleryApp() {
                 (screen as? Screen.Explore)?.let { if (inside(it.root)) screen = Screen.Browser }
             }
         },
-        onOpenSettings = { if (screen !is Screen.Settings) screen = Screen.Settings(returnTo = screen) }
+        onOpenSettings = { if (screen !is Screen.Settings) screen = Screen.Settings(returnTo = screen) },
+        onOpenAbout = { if (screen !is Screen.About) screen = Screen.About(returnTo = screen) }
     )
+
+    // Picking for another app: a single pick returns the tapped photo at once; several are chosen in the viewer.
+    val pick = com.nestgallery.viewer.ui.LocalPick.current
+    fun openImage(images: List<DocEntry>, index: Int, from: Screen) {
+        val entry = images.getOrNull(index) ?: return
+        if (pick != null && !pick.multiple && pick.accepts(entry)) {
+            context.hostActivity()?.returnPicked(listOf(entry.file))
+            return
+        }
+        screen = Screen.Viewer(images, index, returnTo = from)
+    }
 
     fun onAccessGranted() {
         granted = true
@@ -280,6 +303,10 @@ private fun NestGalleryApp() {
         }
     }
 
+    // picking for another app: a bar under every screen but the viewer (which has its own) says what to do
+    val pickBar = pick != null && screen !is Screen.Viewer && screen !is Screen.NeedsPermission
+    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.weight(1f).then(if (pickBar) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)) {
     CompositionLocalProvider(LocalAppMenu provides appMenu) {
     Crossfade(targetState = screen, label = "screen") { s ->
         when (s) {
@@ -297,7 +324,7 @@ private fun NestGalleryApp() {
                     onOpenFolder = { folder -> pathStack = pathStack + folder },
                     onBreadcrumbClick = { index -> pathStack = pathStack.subList(0, index + 1) },
                     onGoHome = { pathStack = listOf(storageRootEntry()) },
-                    onOpenImage = { images, index -> screen = Screen.Viewer(images, index, returnTo = s) },
+                    onOpenImage = { images, index -> openImage(images, index, s) },
                     onExploreFolder = { folder -> screen = Screen.Explore(folder) },
                     onSearch = { folder -> screen = Screen.Search(root = folder, returnTo = s) },
                     onBack = { if (pathStack.size > 1) pathStack = pathStack.dropLast(1) },
@@ -312,7 +339,7 @@ private fun NestGalleryApp() {
                     showNames = showNames,
                     listMode = listMode,
                     onToggleViewMode = { toggleListMode() },
-                    onOpenImage = { images, index -> screen = Screen.Viewer(images, index, returnTo = s) },
+                    onOpenImage = { images, index -> openImage(images, index, s) },
                     onSearch = { folder -> screen = Screen.Search(root = folder, returnTo = s) },
                     // opened afresh: start at the top (returns from a person / the viewer keep their position)
                     onOpenFaces = { root, files ->
@@ -333,7 +360,7 @@ private fun NestGalleryApp() {
                     showNames = showNames,
                     listMode = listMode,
                     onToggleViewMode = { toggleListMode() },
-                    onOpenImage = { images, index -> screen = Screen.Viewer(images, index, returnTo = s) },
+                    onOpenImage = { images, index -> openImage(images, index, s) },
                     onBack = { screen = s.returnTo }
                 )
             }
@@ -358,7 +385,7 @@ private fun NestGalleryApp() {
                         )
                     },
                     onOpenImage = { images, index ->
-                        screen = Screen.Viewer(images, index, returnTo = s)
+                        openImage(images, index, s)
                     }
                 )
             }
@@ -367,9 +394,13 @@ private fun NestGalleryApp() {
                     root = s.root,
                     files = s.files,
                     onBack = { screen = s.returnTo },
-                    onOpenImage = { images, index -> screen = Screen.Viewer(images, index, returnTo = s) },
+                    onOpenImage = { images, index -> openImage(images, index, s) },
                     onOpenSettings = { screen = Screen.Settings(returnTo = s) }
                 )
+            }
+            is Screen.About -> {
+                BackHandler { screen = s.returnTo }
+                com.nestgallery.viewer.ui.AboutScreen(onBack = { screen = s.returnTo })
             }
             is Screen.Settings -> SettingsScreen(onBack = {
                 // NSFW scan was switched off from its own screen's Settings: don't go back into it
@@ -378,7 +409,7 @@ private fun NestGalleryApp() {
             })
             is Screen.Library, is Screen.Album -> {
                 val actions = GalleryActions(
-                    onOpenImage = { images, index -> screen = Screen.Viewer(images, index, returnTo = s) },
+                    onOpenImage = { images, index -> openImage(images, index, s) },
                     onSearch = { screen = Screen.Search(root = storageRootEntry(), returnTo = s) },
                     onOpenFaces = { root, files ->
                         GalleryCache.forgetScrolls(ScrollKeys.faces(root.file.absolutePath))
@@ -419,7 +450,7 @@ private fun NestGalleryApp() {
                     onToggleViewMode = { personListMode = !personListMode },
                     onBack = { screen = s.returnTo },
                     onOpenImage = { images, index ->
-                        screen = Screen.Viewer(images, index, returnTo = s)
+                        openImage(images, index, s)
                     }
                 )
             }
@@ -428,6 +459,9 @@ private fun NestGalleryApp() {
     }
     // copy / move / delete progress and results, over whichever screen is showing
     FileOpsHost()
+    }
+    if (pickBar) com.nestgallery.viewer.ui.PickHintBar(pick!!)
+    }
 }
 
 @Composable

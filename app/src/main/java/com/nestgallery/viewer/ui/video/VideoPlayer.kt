@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Info
@@ -166,7 +167,9 @@ fun VideoPlayer(
     onChromeVisibleChange: (Boolean) -> Unit,
     onLockedChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onInfo: () -> Unit
+    onInfo: () -> Unit,
+    /** Null hides the share button (e.g. while picking photos for another app). */
+    onShare: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -469,6 +472,7 @@ fun VideoPlayer(
                     onAudio = { sheet = Sheet.AUDIO },
                     onSubtitles = { sheet = Sheet.SUBTITLES },
                     onInfo = onInfo,
+                    onShare = onShare,
                     onMore = { sheet = Sheet.SETTINGS },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
@@ -612,6 +616,7 @@ private fun TopBar(
     onAudio: () -> Unit,
     onSubtitles: () -> Unit,
     onInfo: () -> Unit,
+    onShare: (() -> Unit)?,
     onMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -630,6 +635,7 @@ private fun TopBar(
         }
         if (hasAudioChoice) IconButton(onClick = onAudio) { Icon(Icons.Default.Audiotrack, contentDescription = "Audio track", tint = Color.White) }
         if (hasSubtitles) IconButton(onClick = onSubtitles) { Icon(Icons.Default.ClosedCaption, contentDescription = "Subtitles", tint = Color.White) }
+        if (onShare != null) IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White) }
         IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, contentDescription = "Details", tint = Color.White) }
         IconButton(onClick = onMore) { Icon(Icons.Default.MoreVert, contentDescription = "Playback settings", tint = Color.White) }
     }

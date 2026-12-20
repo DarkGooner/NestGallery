@@ -81,6 +81,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.Arrangement
+import com.nestgallery.viewer.ui.files.shareFiles
 import java.io.File
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -123,6 +131,7 @@ fun ImageViewerScreen(
     var infoEntry by remember { mutableStateOf<DocEntry?>(null) }
     var playerLocked by remember { mutableStateOf(false) }       // a locked video player also stops page swipes
     val currentEntry = images[pagerState.currentPage]
+    val pick = LocalPick.current
 
     // Decode the photos either side of the one shown, so a swipe lands on a ready picture instead of black.
     // (Not via beyondViewportPageCount: that would also open neighbouring videos in VLC.)
@@ -155,7 +164,8 @@ fun ImageViewerScreen(
                     onChromeVisibleChange = { chromeVisible = it },
                     onLockedChange = { playerLocked = it },
                     onDismiss = onDismiss,
-                    onInfo = { infoEntry = entry }
+                    onInfo = { infoEntry = entry },
+                    onShare = if (pick != null) null else ({ shareFiles(context, listOf(entry.file)) })
                 )
             } else {
                 ZoomableImage(
@@ -179,8 +189,13 @@ fun ImageViewerScreen(
                 IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close", tint = Color.White)
                 }
-                IconButton(onClick = { infoEntry = currentEntry }, modifier = Modifier.align(Alignment.TopEnd)) {
-                    Icon(Icons.Outlined.Info, contentDescription = "Details", tint = Color.White)
+                Row(Modifier.align(Alignment.TopEnd)) {
+                    if (pick == null) IconButton(onClick = { shareFiles(context, listOf(currentEntry.file)) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White)
+                    }
+                    IconButton(onClick = { infoEntry = currentEntry }) {
+                        Icon(Icons.Outlined.Info, contentDescription = "Details", tint = Color.White)
+                    }
                 }
                 Text(
                     text = "${pagerState.currentPage + 1} / ${images.size}  ·  ${currentEntry.name}",
@@ -188,10 +203,18 @@ fun ImageViewerScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = if (pick != null) 80.dp else 16.dp)
                 )
             }
         }
+
+        // Picking for another app: always visible (also over videos), so the choice is never hidden behind a tap.
+        if (pick != null) PickViewerBar(
+            pick = pick,
+            entry = currentEntry,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
 
         infoEntry?.let { MediaInfoSheet(entry = it, onDismiss = { infoEntry = null }) }
     }
@@ -340,3 +363,43 @@ private fun ZoomableImage(entry: DocEntry, isCurrentPage: Boolean, onTap: () -> 
 
 private const val MAX_ZOOM = 5f
 private const val DOUBLE_TAP_ZOOM = 2.5f
+
+/** The viewer's bottom bar while another app is picking: Select (single pick), or a check toggle and Done (several). */
+@Composable
+private fun PickViewerBar(pick: PickRequest, entry: DocEntry, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val ok = pick.accepts(entry)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (!ok) {
+            Text("The other app asked for ${pick.what} only", color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+        } else if (!pick.multiple) {
+            Spacer(Modifier.weight(1f))
+            Button(onClick = { context.hostActivity()?.returnPicked(listOf(entry.file)) }) { Text("Select") }
+        } else {
+            val on = entry.file in pick.picked
+            OutlinedButton(
+                onClick = { pick.toggle(entry.file) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+            ) {
+                Icon(if (on) Icons.Default.CheckCircle else Icons.Outlined.Circle, contentDescription = null,
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (on) "Selected" else "Select")
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = { context.hostActivity()?.returnPicked(pick.picked.toList()) },
+                enabled = pick.picked.isNotEmpty()
+            ) { Text("Done (${pick.picked.size})") }
+        }
+    }
+}

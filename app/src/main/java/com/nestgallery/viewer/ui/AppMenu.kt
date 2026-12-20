@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -62,7 +63,8 @@ class AppMenuState(
     /** File explorer: open Ren'Py archives (.rpa) as folders. */
     val openArchives: Boolean,
     val onToggleArchives: () -> Unit,
-    val onOpenSettings: () -> Unit
+    val onOpenSettings: () -> Unit,
+    val onOpenAbout: () -> Unit
 ) {
     fun actions(): List<MenuAction> = listOf(
         if (galleryMode) MenuAction("File explorer view", Icons.Default.FolderOpen, onClick = onSwitchView)
@@ -73,7 +75,8 @@ class AppMenuState(
         MenuAction("Open .rpa archives as folders", Icons.Default.FolderZip, checked = openArchives, onClick = onToggleArchives),
         MenuAction("Show filenames", if (showNames) Icons.AutoMirrored.Filled.Label else Icons.AutoMirrored.Filled.LabelOff,
             checked = showNames, onClick = onToggleNames),
-        MenuAction("Settings", Icons.Default.Settings, onClick = onOpenSettings)
+        MenuAction("Settings", Icons.Default.Settings, onClick = onOpenSettings),
+        MenuAction("About", Icons.Outlined.Info, onClick = onOpenAbout)
     )
 }
 
