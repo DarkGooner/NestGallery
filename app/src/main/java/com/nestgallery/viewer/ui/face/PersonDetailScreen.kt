@@ -29,6 +29,8 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -111,6 +113,7 @@ fun PersonDetailScreen(
     val db = remember { FaceDatabase.getInstance(context) }
     val scanner = remember { FaceScannerManager.getInstance(context) }
     val scope = rememberCoroutineScope()
+    val setFavorite = com.nestgallery.viewer.ui.rememberPickerFavorites()
 
     var person by remember { mutableStateOf<PersonEntity?>(null) }
     var mediaEntries by remember { mutableStateOf<List<DocEntry>>(emptyList()) }
@@ -200,6 +203,13 @@ fun PersonDetailScreen(
                             MenuAction("Select photos", Icons.Default.CheckCircle, enabled = mediaEntries.isNotEmpty()) { selecting = true },
                             MenuAction("Move all photos to…", Icons.AutoMirrored.Filled.DriveFileMove, enabled = mediaEntries.isNotEmpty()) { transferAll = true },
                             MenuAction("Copy all photos to…", Icons.Default.FileCopy, enabled = mediaEntries.isNotEmpty()) { transferAll = false },
+                            // Android's photo picker (browsers, most apps) can't list NestGallery but shows Favourites
+                            MenuAction("Add to Favourites (photo picker)", Icons.Default.Star, enabled = mediaEntries.isNotEmpty()) {
+                                setFavorite(mediaEntries.map { it.file }, true)
+                            },
+                            MenuAction("Remove from Favourites", Icons.Default.StarBorder, enabled = mediaEntries.isNotEmpty()) {
+                                setFavorite(mediaEntries.map { it.file }, false)
+                            },
                             MenuAction("Rename person", Icons.Default.Edit) {
                                 renameInput = currentPerson?.name ?: ""
                                 showRenameDialog = true

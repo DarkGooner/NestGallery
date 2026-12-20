@@ -169,6 +169,10 @@ tapped photo at once, a multiple pick uses the viewer's Select + Done; files go 
 purpose (local and CI builds install over each other). Not tried on a phone; the app lives in a secondary user there,
 so it may only appear in pickers opened inside that user.
 
+Android's own photo picker (Chrome, Firefox, most apps) never lists other apps and often has no "Browse"; so a
+person's menu and every selection overflow have "Add to / Remove from Favourites (photo picker)" (`ui/PickerFavorites.kt`,
+`MediaStore.createFavoriteRequest`, system confirm dialog, no copies): picker -> Collections -> Favourites.
+
 ## Eval tooling (tools/face-eval)
 
 See its README. Data in `$FACE_EVAL_DATA` = `%USERPROFILE%\face-eval-data`; venvs `%USERPROFILE%\face-eval-venv`

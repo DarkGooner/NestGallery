@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -121,6 +123,7 @@ fun RowScope.FileSelectionActions(
     // files inside a Ren'Py archive can be copied out, shared and inspected, not moved, renamed or deleted
     val writable = any && files.none { RpaFs.isReadOnly(it) }
     val scope = rememberCoroutineScope()
+    val setFavorite = com.nestgallery.viewer.ui.rememberPickerFavorites()
 
     IconButton(onClick = { picker = true }, enabled = writable) { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = "Move to folder") }
     IconButton(onClick = { picker = false }, enabled = any) { Icon(Icons.Default.FileCopy, contentDescription = "Copy to folder") }
@@ -134,6 +137,8 @@ fun RowScope.FileSelectionActions(
                 add(MenuAction("Extract to…", Icons.Default.Unarchive) { extractPicker = true })
             }
             add(MenuAction("Share", Icons.Default.Share, enabled = any) { scope.launch { shareFiles(context, onDisk(files)) } })
+            add(MenuAction("Add to Favourites (photo picker)", Icons.Default.Star, enabled = any) { setFavorite(files, true) })
+            add(MenuAction("Remove from Favourites", Icons.Default.StarBorder, enabled = any) { setFavorite(files, false) })
             add(MenuAction("Rename", Icons.Default.DriveFileRenameOutline, enabled = writable && files.size == 1) { renaming = true })
             add(MenuAction("Cut", Icons.Default.ContentCut, enabled = writable) { ops.setClip(files, cut = true); onDone() })
             add(MenuAction("Copy", Icons.Default.ContentCopy, enabled = any) { ops.setClip(files, cut = false); onDone() })
