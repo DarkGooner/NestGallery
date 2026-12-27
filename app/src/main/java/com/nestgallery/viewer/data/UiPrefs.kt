@@ -46,7 +46,7 @@ class UiPrefs private constructor(context: Context) {
 
     /** File explorer: list (true) or grid. */
     var listMode: Boolean
-        get() = prefs.getBoolean("list_mode", true)
+        get() = prefs.getBoolean("list_mode", !Platform.desktop)
         set(v) { prefs.edit().putBoolean("list_mode", v).apply() }
 
     var sortBy: SortBy

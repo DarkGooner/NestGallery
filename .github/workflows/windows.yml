@@ -1,0 +1,126 @@
+name: Build NestGallery.exe
+
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+    inputs:
+      face_engine:
+        description: "Also install and run the face engine (1.5 GB download, on the CPU)"
+        type: boolean
+        default: false
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Git LFS models
+        uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('app/src/main/assets/nudenet_*.onnx') }}
+      - run: git lfs pull --include "app/src/main/assets/nudenet_320n.onnx"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.24', cache: false }
+
+      - name: VLC (LGPL libraries only)
+        run: |
+          $v = "3.0.24"; $zip = "vlc-$v-win64.zip"
+          curl.exe -L --fail --retry 5 -o $zip "https://get.videolan.org/vlc/$v/win64/$zip"
+          curl.exe -L --fail --retry 5 -o "$zip.sha256" "https://get.videolan.org/vlc/$v/win64/$zip.sha256"
+          $want = (Get-Content "$zip.sha256").Split(" ")[0].Trim()
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { throw "VLC checksum mismatch" }
+          Expand-Archive $zip vlc-tmp
+          $src = "vlc-tmp/vlc-$v"
+          New-Item -ItemType Directory desktop/vlc | Out-Null
+          Copy-Item "$src/libvlc.dll", "$src/libvlccore.dll", "$src/COPYING.txt" desktop/vlc
+          Copy-Item -Recurse "$src/plugins" desktop/vlc/plugins
+          foreach ($d in "gui", "lua", "control", "services_discovery", "stream_out", "access_output", "mux", "visualization", "keystore", "notify") {
+            Remove-Item -Recurse -Force "desktop/vlc/plugins/$d" -ErrorAction SilentlyContinue
+          }
+
+      - name: Tests and app
+        run: gradle -p desktop test createDistributable --console=plain
+
+      - name: Current C++ runtime
+        # Java 21 brings an older msvcp140.dll, with which ONNX Runtime's DLL fails to load ("initialization routine failed")
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          $bin = "desktop/build/compose/binaries/main/app/NestGallery/runtime/bin"
+          foreach ($f in Get-ChildItem $crt -Filter *.dll) {
+            $old = Join-Path $bin $f.Name
+            $was = if (Test-Path $old) { (Get-Item $old).VersionInfo.FileVersion } else { "-" }
+            Copy-Item $f.FullName $old -Force
+            "$($f.Name): $was -> $($f.VersionInfo.FileVersion)"
+          }
+
+      - name: One portable exe
+        run: |
+          Push-Location desktop/build/compose/binaries/main/app
+          7z a -tzip -mx=7 -bso0 "$env:GITHUB_WORKSPACE/app.zip" NestGallery
+          Pop-Location
+          Push-Location desktop/packaging/launcher
+          go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --icon ../NestGallery.ico --manifest gui --product-name NestGallery --file-description NestGallery --original-filename NestGallery.exe
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${{ github.run_number }}-$($env:GITHUB_SHA.Substring(0,7))" -o "$env:GITHUB_WORKSPACE/stub.exe" .
+          Pop-Location
+          New-Item -ItemType Directory out | Out-Null
+          cmd /c copy /b stub.exe+app.zip out\NestGallery.exe
+          (Get-Item out/NestGallery.exe).Length / 1MB
+
+      - name: Self-test of the finished exe
+        run: |
+          New-Item -ItemType Directory t | Out-Null
+          Copy-Item out/NestGallery.exe t
+          $env:NESTGALLERY_TEST_VIDEO = "$pwd/desktop/packaging/testmedia/clip.mp4"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process t/NestGallery.exe --self-test -PassThru -Wait
+          "exit $($p.ExitCode) after $($sw.Elapsed.TotalSeconds) s"
+          Get-Content t/NestGallery-data/self-test.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Start the window and take screenshots
+        run: |
+          $env:NESTGALLERY_FOLDER = "$pwd\desktop\packaging\testmedia"
+          Start-Process t/NestGallery.exe
+          Start-Sleep 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e); }'
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$pwd\shot-$name.png")
+          }
+          Shot 1
+          if (-not (Get-Process NestGallery -ErrorAction SilentlyContinue)) { throw "the app is not running" }
+          Get-Process NestGallery | ForEach-Object { "$($_.Id) $($_.Path) window: '$($_.MainWindowTitle)' $([int]($_.WorkingSet64/1MB)) MB" }
+          Get-Process NestGallery | Stop-Process -Force
+          Remove-Item Env:NESTGALLERY_FOLDER
+          Start-Sleep 2
+
+      - name: Face engine, installed and run by the app
+        if: ${{ inputs.face_engine }}
+        timeout-minutes: 20
+        run: |
+          $env:NESTGALLERY_TEST_GPU = "CI without a GPU"
+          $env:NESTGALLERY_TEST_INSTALL = "$pwd\engine"
+          $env:NESTGALLERY_TEST_FACE = "$pwd\desktop\packaging\testmedia\astronaut.jpg"
+          $p = Start-Process t/NestGallery.exe --self-test -PassThru -Wait
+          Get-Content t/NestGallery-data/self-test.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: shot-*.png, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: NestGallery-windows-${{ github.run_number }}, path: out/NestGallery.exe, compression-level: 0, if-no-files-found: error }

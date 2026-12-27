@@ -7,9 +7,9 @@ import com.nestgallery.viewer.data.nsfw.NsfwAccelerator
 import com.nestgallery.viewer.data.nsfw.NsfwAnalyzer
 import com.nestgallery.viewer.data.nsfw.NsfwModels
 import com.nestgallery.viewer.platform.AppDirs
-import com.nestgallery.viewer.platform.FileChoosers
+import com.nestgallery.viewer.data.face.RemoteFaceAnalyzer
+import com.nestgallery.viewer.platform.FaceServer
 import com.nestgallery.viewer.platform.Gpu
-import com.nestgallery.viewer.platform.HeicConverter
 import com.nestgallery.viewer.platform.JsonPrefs
 import com.nestgallery.viewer.platform.Pictures
 import com.nestgallery.viewer.platform.VideoFrames
@@ -47,6 +47,21 @@ object SelfTest {
         check("face grouping model") { com.nestgallery.viewer.data.face.OnnxKnn(Context.app).toString().substringAfterLast('.') }
         check("vlc") { checkNotNull(Vlc.instance) { "not loaded" }; "loaded" }
         System.getenv("NESTGALLERY_TEST_VIDEO")?.let { v -> check("video frame") { VideoFrames.grab(File(v), 320)!!.let { "${it.width}x${it.height}, ${VideoFrames.durations.values.first()} ms" } } }
+        // the whole face path: install the engine (1.5 GB), start it, find the faces in one photo
+        System.getenv("NESTGALLERY_TEST_INSTALL")?.let { d ->
+            check("face engine install") {
+                FaceServer.install(File(d).apply { mkdirs() })
+                while (FaceServer.install.value is FaceServer.Install.Running) Thread.sleep(500)
+                (FaceServer.install.value as? FaceServer.Install.Failed)?.let { error(it.message + "\n" + it.log.takeLast(25).joinToString("\n")) }
+                FaceServer.installDir!!.path
+            }
+            check("face engine") {
+                val faces = runBlocking { RemoteFaceAnalyzer(FaceServer.start()).analyze(File(System.getenv("NESTGALLERY_TEST_FACE")).readBytes()) }
+                check(faces.size == 1 && faces[0].embedding.size == 512) { "${faces.size} faces" }
+                "1 face"
+            }
+            FaceServer.stop()
+        }
         out.append("INFO  nvidia: ").append(Gpu.nvidia?.let { "${it.name}, driver ${it.driver}" } ?: "none").append('\n')
         out.append(if (failed == 0) "ALL OK\n" else "$failed FAILED\n")
         print(out)

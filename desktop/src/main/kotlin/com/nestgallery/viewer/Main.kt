@@ -59,6 +59,7 @@ import com.nestgallery.viewer.data.face.ScanStatus
 import com.nestgallery.viewer.data.nsfw.NsfwScannerManager
 import com.nestgallery.viewer.data.rpa.RpaFs
 import com.nestgallery.viewer.data.storageRootEntry
+import com.nestgallery.viewer.platform.AppDirs
 import com.nestgallery.viewer.platform.BackStack
 import com.nestgallery.viewer.platform.FaceServer
 import com.nestgallery.viewer.platform.FullScreen
@@ -150,6 +151,15 @@ private fun onKey(e: KeyEvent): Boolean {
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
+    // native libraries (SQLite, ONNX Runtime, JNA) unpack here instead of into Windows' temp folder
+    val native = File(AppDirs.cache, "native")
+    val lock = java.io.RandomAccessFile(File(AppDirs.home, "running.lock"), "rw").channel.tryLock()
+    if (lock == null) {
+        javax.swing.JOptionPane.showMessageDialog(null, "NestGallery is already running.", "NestGallery", javax.swing.JOptionPane.INFORMATION_MESSAGE)
+        exitProcess(0)
+    }
+    native.deleteRecursively(); native.mkdirs()
+    for (p in listOf("java.io.tmpdir", "jna.tmpdir", "org.sqlite.tmpdir")) System.setProperty(p, native.path)
     if (args.contentEquals(arrayOf("--self-test"))) exitProcess(SelfTest.run())
     Thread.setDefaultUncaughtExceptionHandler { t, e -> println("Uncaught in ${t.name}"); e.printStackTrace() }
     VlcEngine.warmUp(Context.app)

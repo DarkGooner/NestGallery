@@ -163,7 +163,7 @@ object Pictures {
         val data = img.encodeToData(EncodedImageFormat.JPEG, 82) ?: return
         img.close()
         out.parentFile.mkdirs()
-        val tmp = File.createTempFile("t", ".tmp", out.parentFile)
+        val tmp = File.createTempFile("thumb", ".tmp", out.parentFile)
         tmp.writeBytes(data.bytes)
         if (!tmp.renameTo(out)) tmp.delete()
     }

@@ -98,7 +98,8 @@ if ($LASTEXITCODE -ne 0) { Write-Warning "Could not build the float16 recogniser
 
 # Check that the GPU really loads (ONNX Runtime falls back to the CPU silently otherwise).
 Write-Host "`nChecking the GPU..."
-& $Py -B -c "import sys; sys.path.insert(0, r'$Root'); import server; s, p = server.load_session(False); print('OK:', p)"
+$AllowCpu = if ($env:NESTGALLERY_TEST_GPU) { "True" } else { "False" }     # the Windows app's automatic test has no GPU
+& $Py -B -c "import sys; sys.path.insert(0, r'$Root'); import server; s, p = server.load_session($AllowCpu); print('OK:', p)"
 if ($LASTEXITCODE -ne 0) { throw "The GPU check failed (see the message above)." }
 
 Write-Host "`nSetup done. Start the endpoint with start.cmd (USB) or start.cmd -Lan (also Wi-Fi)." -ForegroundColor Green
