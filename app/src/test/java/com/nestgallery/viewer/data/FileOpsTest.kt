@@ -69,24 +69,27 @@ class FileOpsTest {
     @Test
     fun faceStoreFollowsMovesAndDeletes() {
         val store = FaceStore(dim = 4)
-        val a = store.add(1, "/s/A/x.jpg", 7, 1f, floatArrayOf(1f, 0f, 0f, 0f))
-        val b = store.add(2, "/s/A/sub/y.jpg", 7, 1f, floatArrayOf(0f, 1f, 0f, 0f))
-        val c = store.add(3, "/s/AB/z.jpg", 8, 1f, floatArrayOf(0f, 0f, 1f, 0f))
+        val a = store.add(1, sys("/s/A/x.jpg"), 7, 1f, floatArrayOf(1f, 0f, 0f, 0f))
+        val b = store.add(2, sys("/s/A/sub/y.jpg"), 7, 1f, floatArrayOf(0f, 1f, 0f, 0f))
+        val c = store.add(3, sys("/s/AB/z.jpg"), 8, 1f, floatArrayOf(0f, 0f, 1f, 0f))
 
         // folder A moved to B: everything under A follows, the look-alike prefix "AB" doesn't
-        val from = "/s/A"; val to = "/s/B"
-        store.renamePaths { p -> if (p == from || p.startsWith("$from/")) to + p.substring(from.length) else null }
-        assertEquals("/s/B/x.jpg", store.pathOf(a))
-        assertEquals("/s/B/sub/y.jpg", store.pathOf(b))
-        assertEquals("/s/AB/z.jpg", store.pathOf(c))
+        val from = sys("/s/A"); val to = sys("/s/B")
+        store.renamePaths { p -> if (p == from || p.startsWith(from + File.separator)) to + p.substring(from.length) else null }
+        assertEquals(sys("/s/B/x.jpg"), store.pathOf(a))
+        assertEquals(sys("/s/B/sub/y.jpg"), store.pathOf(b))
+        assertEquals(sys("/s/AB/z.jpg"), store.pathOf(c))
         // and folder-scoped search sees the new place
-        assertEquals(1, store.search(floatArrayOf(1f, 0f, 0f, 0f), 0.5f, "/s/B").size)
-        assertEquals(0, store.search(floatArrayOf(1f, 0f, 0f, 0f), 0.5f, "/s/A").size)
+        assertEquals(1, store.search(floatArrayOf(1f, 0f, 0f, 0f), 0.5f, sys("/s/B")).size)
+        assertEquals(0, store.search(floatArrayOf(1f, 0f, 0f, 0f), 0.5f, sys("/s/A")).size)
 
-        val persons = store.removeFilesWhere { it == "/s/B/sub/y.jpg" }
+        val persons = store.removeFilesWhere { it == sys("/s/B/sub/y.jpg") }
         assertEquals(setOf(7L), persons)
         assertFalse(store.isAlive(b))
         assertTrue(store.isAlive(a))
         assertTrue(store.isAlive(c))
     }
+
+    /** The path as this system writes it (the Windows app runs these tests too). */
+    private fun sys(path: String) = path.replace('/', File.separatorChar)
 }
