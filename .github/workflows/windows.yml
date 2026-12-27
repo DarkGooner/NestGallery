@@ -108,6 +108,26 @@ jobs:
           Remove-Item Env:NESTGALLERY_FOLDER
           Start-Sleep 2
 
+          # a first start as the user sees it: choose the folder in Windows' own dialog, then open a photo and the video
+          function Click($x, $y) { [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [M]::mouse_event(4,0,0,0,0); Start-Sleep 3 }
+          function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep 3 }
+          Start-Process t/NestGallery.exe
+          Start-Sleep 12
+          Shot 2-welcome
+          Click 377 504
+          Shot 3-dialog
+          Keys "$pwd\desktop\packaging\testmedia"
+          Keys "{ENTER}"
+          Shot 4-folder
+          Click 77 131
+          Shot 5-photos
+          Click 250 130
+          Shot 6-first
+          Keys "{RIGHT}"
+          Shot 7-second
+          Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+
       - name: Face engine, installed and run by the app
         if: ${{ inputs.face_engine }}
         timeout-minutes: 20

@@ -84,7 +84,10 @@ object FaceServer {
                 step = "Starting setup…"; publish()
                 val cmd = if (isWindows) listOf("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", File(dir, "setup.ps1").path)
                 else listOf("sh", "-c", System.getenv("NESTGALLERY_TEST_SETUP") ?: "echo '[1/4] test'; sleep 1")
-                val p = ProcessBuilder(cmd).directory(dir).redirectErrorStream(true).start().also { setup = it }
+                val p = ProcessBuilder(cmd).directory(dir).redirectErrorStream(true)
+                    // set when the app was started from PowerShell 7, whose modules Windows' own PowerShell can't use
+                    .apply { environment().keys.removeAll { it.equals("PSModulePath", true) } }
+                    .start().also { setup = it }
                 p.outputStream.close()
                 // \r too: download progress bars redraw their line
                 val line = StringBuilder()
@@ -105,7 +108,7 @@ object FaceServer {
                 val code = p.waitFor()
                 setup = null
                 if (cancelled) { install.value = Install.None; return@launch }
-                check(code == 0) { log.lastOrNull { it.contains("fail", true) || it.contains("error", true) || it.contains("throw", true) } ?: "Setup stopped with code $code" }
+                check(code == 0) { log.lastOrNull { l -> !l.startsWith("+") && !l.startsWith("At ") && listOf("fail", "error", " : ", "could not").any { l.contains(it, true) } } ?: "Setup stopped with code $code" }
                 File(dir, DONE).writeText("NestGallery face engine. Delete this folder to uninstall it.\n")
                 prefs.edit().putString("dir", dir.path).apply()
                 install.value = Install.Done

@@ -244,6 +244,7 @@ object HeicConverter {
             val p = process?.takeIf { it.isAlive } ?: run {
                 val ps = File(dir, "convert.ps1").apply { writeText(script) }
                 ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps.path)
+                    .apply { environment().keys.removeAll { it.equals("PSModulePath", true) } }
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process = it }
             }
             val w = p.outputStream; w.write("${f.path}|${out.path}\n".toByteArray()); w.flush()

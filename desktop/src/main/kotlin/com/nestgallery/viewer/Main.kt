@@ -169,9 +169,11 @@ fun main(args: Array<String>) {
 
     application {
         val win = remember { JsonPrefs.get("window") }
+        // never larger than the screen without the taskbar
+        val screen = remember { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
         val state = rememberWindowState(
             placement = if (win.getBoolean("max", false)) WindowPlacement.Maximized else WindowPlacement.Floating,
-            size = DpSize(win.getInt("w", 1360).coerceIn(700, 6000).dp, win.getInt("h", 820).coerceIn(480, 4000).dp),
+            size = DpSize(win.getInt("w", 1360).coerceIn(700, 6000).coerceAtMost(maxOf(screen.width, 700)).dp, win.getInt("h", 820).coerceIn(480, 4000).coerceAtMost(maxOf(screen.height, 480)).dp),
             position = androidx.compose.ui.window.WindowPosition(Alignment.Center)
         )
         val full by FullScreen.on.collectAsState()
