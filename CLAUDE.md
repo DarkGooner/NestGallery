@@ -161,8 +161,7 @@ when done), gallery Albums / Photos (`MediaLibrary.refresh`: requery, drop missi
 scan; saved results are kept.
 
 **Pick for other apps / share / About (2026-12-20, branch NVIDIA):** `MainActivity` answers ACTION_GET_CONTENT /
-ACTION_PICK (image/*, video/*), so NestGallery shows in other apps' choosers and in Android's photo picker ("From your
-apps"). `ui/PickMode.kt`: every screen works as usual (people from the face scan included); tapping a photo in any grid selects it (check mark; a single pick keeps only the latest, a multiple pick toggles) and the bottom bar's Done returns it. Was: a single pick returned the
+ACTION_PICK (image/*, video/*), so NestGallery shows in other apps' choosers (not in Android's own photo picker). `ui/PickMode.kt`: every screen works as usual (people from the face scan included); tapping a photo in any grid selects it (check mark; a single pick keeps only the latest, a multiple pick toggles) and the bottom bar's Done returns it. Was: a single pick returned the
 tapped photo at once, a multiple pick uses the viewer's Select + Done; files go back as FileProvider URIs. The viewer
 (photos and videos) has a share button. Three-dot menu -> About: "NestGallery (<branch>) <run>" from BuildConfig
 (`GITHUB_REF_NAME` / `GITHUB_RUN_NUMBER` in CI, git branch + "local" otherwise), repo link. versionCode stays 1 on
@@ -172,6 +171,27 @@ so it may only appear in pickers opened inside that user.
 Android's own photo picker (Chrome, Firefox, most apps) never lists other apps and often has no "Browse"; so a
 person's menu and every selection overflow have "Add to / Remove from Favourites (photo picker)" (`ui/PickerFavorites.kt`,
 `MediaStore.createFavoriteRequest`, system confirm dialog, no copies): picker -> Collections -> Favourites.
+
+## Windows app (branch `windows`, `desktop/`; added 2026-12-27)
+
+`NestGallery.exe`: the phone app's own sources, compiled by a separate Gradle build (`desktop/`, Compose Desktop, JDK 21,
+no Android SDK) against small stand-ins for `android.*` / `androidx.*` / `coil.*` / `org.videolan.libvlc`
+(`desktop/src/main/kotlin`). Files of `app/` that are Android-only are left out in `desktop/build.gradle.kts` and have a
+desktop twin with the same name. Differences in shared code go through `Platform` (`data/PlatformFeatures.kt`), so a
+change in `app/` reaches both; compile both after editing shared code.
+
+- Works only inside the folder the user picks (`Mount`); no other folder is listed or scanned.
+- Face scan needs an NVIDIA card (`Gpu`, nvidia-smi), else "Sorry, face scan is only available on NVIDIA cards". The user picks an
+  install folder; `FaceServer` runs `tools/nvidia-server/setup.ps1` there and starts `server.py` on 127.0.0.1 as a child
+  process (`--exit-with-stdin`: it ends with the app). No CPU fallback.
+- Portable: `desktop/packaging/launcher` (Go) + the app zip = one exe. It unpacks to `NestGallery-data` beside itself
+  (settings, databases, thumbnails too; `%LOCALAPPDATA%\NestGallery` if that is not writable).
+- Build: `.github/workflows/windows.yml` on every push to `windows` (tests, exe, `--self-test` on Windows, screenshot).
+  Run it by hand with `face_engine` ticked to also install and run the face engine on the runner's CPU. Java 21 ships an old msvcp140.dll that
+  breaks ONNX Runtime ("DLL initialization routine failed"); the workflow replaces it with the current one. That is
+  probably also the cause of the local ORT Java failure noted under Build & test.
+- Local: `gradle -p desktop run` (Gradle 8.14.3; VLC in `desktop/vlc` or installed). Test variables: `NESTGALLERY_HOME`,
+  `NESTGALLERY_FOLDER`, `NESTGALLERY_TEST_GPU`, `NESTGALLERY_TEST_PYTHON`.
 
 ## Eval tooling (tools/face-eval)
 

@@ -191,3 +191,8 @@ storage every time; nothing to pick or remember.
   ignore it — the GitHub Actions workflow installs Gradle directly and
   doesn't need it.
 
+## Windows
+
+`NestGallery.exe` (branch `windows`, 64-bit Windows 10/11) is the same gallery as one portable file. Choose a folder at the
+first start; the app works only inside it. Face scan needs an NVIDIA card and asks where to install its modules (~1.5 GB
+download). Everything the app stores is in `NestGallery-data` next to the exe. Downloads: Actions > Build NestGallery.exe.
