@@ -123,4 +123,8 @@ jobs:
         if: always()
         with: { name: screenshots, path: shot-*.png, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
-        with: { name: NestGallery-windows-${{ github.run_number }}, path: out/NestGallery.exe, compression-level: 0, if-no-files-found: error }
+        with:
+          name: NestGallery-windows-${{ github.run_number }}
+          path: out/NestGallery.exe
+          compression-level: 0
+          if-no-files-found: error
