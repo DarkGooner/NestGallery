@@ -117,11 +117,12 @@ jobs:
           Click 377 504
           Shot 3-dialog
           Keys "$pwd\desktop\packaging\testmedia"
-          Keys "{ENTER}"
+          Keys "{ENTER}"          # steps into the folder
+          Click 454 473           # Select Folder
           Shot 4-folder
-          Click 77 131
+          Click 90 160
           Shot 5-photos
-          Click 250 130
+          Click 265 165
           Shot 6-first
           Keys "{RIGHT}"
           Shot 7-second
