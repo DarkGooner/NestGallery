@@ -185,7 +185,8 @@ class NsfwDatabase private constructor(context: Context) :
     /** [folderPath] itself, and the half-open range of paths strictly inside it ('0' sorts right after '/'). */
     private fun range(folderPath: String): Triple<String, String, String> {
         val root = folderPath.trimEnd(File.separatorChar, '/')
-        return Triple(root, "$root/", "${root}0")
+        val sep = File.separatorChar
+        return Triple(root, "$root$sep", "$root${sep + 1}")
     }
 
     companion object {

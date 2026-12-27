@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.face
 
+import com.nestgallery.viewer.data.onRightClick
 import com.nestgallery.viewer.ui.PickMark
 import android.graphics.Bitmap
 import android.net.Uri
@@ -276,6 +277,10 @@ fun FolderFaceScreen(
             isSearching = true
             val faces = scanner.analyzeQueryImage(sourceBitmap)
             detectedFacesInQuery = faces
+            if (faces.isEmpty()) {
+                isSearching = false
+                android.widget.Toast.makeText(context, "No face found in this photo", android.widget.Toast.LENGTH_SHORT).show()
+            }
             selectQueryFace(0)
         }
     }
@@ -1016,7 +1021,7 @@ private fun FolderPersonGridItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).onRightClick { onLongClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(

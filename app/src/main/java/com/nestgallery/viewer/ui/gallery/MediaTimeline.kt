@@ -1,5 +1,8 @@
 package com.nestgallery.viewer.ui.gallery
 
+import com.nestgallery.viewer.data.onRightClick
+import com.nestgallery.viewer.data.onMouseWheel
+import com.nestgallery.viewer.data.Platform
 import com.nestgallery.viewer.ui.PickMark
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -69,7 +72,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /** Photos per row the pinch gesture steps through. */
-val GALLERY_COLUMN_STEPS = listOf(2, 3, 4, 5, 7)
+val GALLERY_COLUMN_STEPS = Platform.columnSteps
 
 /** One day of a timeline: its header label and where its items sit in the flat item list. */
 @Immutable
@@ -152,6 +155,10 @@ fun MediaTimeline(
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .onMouseWheel(ctrlOnly = true) { notches, _ ->
+                    val i = GALLERY_COLUMN_STEPS.indexOf(latestColumns).let { if (it < 0) GALLERY_COLUMN_STEPS.size / 2 else it }
+                    GALLERY_COLUMN_STEPS.getOrNull(if (notches > 0) i - 1 else i + 1)?.let { latestOnColumns(it) }
+                }
                 .pointerInput(Unit) {
                     // Two fingers: pinch out = bigger photos (fewer columns), pinch in = more. One step per gesture.
                     // Read on the Initial pass and consumed, so the grid doesn't also scroll; one finger is untouched.
@@ -277,6 +284,7 @@ private fun MediaCell(item: MediaItem, thumbPx: Int, selecting: Boolean, selecte
             .aspectRatio(1f)
             .then(if (selected) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) else Modifier)
             .pointerInput(Unit) { detectTapGestures(onTap = { click() }, onLongPress = { longClick() }) }
+            .onRightClick { longClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = (if (item.entry.isVideo) "Video " else "Photo ") + item.entry.name
                 this.selected = selected

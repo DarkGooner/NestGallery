@@ -1,5 +1,8 @@
 package com.nestgallery.viewer.data.face
 
+import android.widget.Toast
+import com.nestgallery.viewer.data.analyzeQueryRemotely
+import com.nestgallery.viewer.data.Platform
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -102,7 +105,9 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     @Volatile private var storeLoaded = false
 
     private val prefs = appContext.getSharedPreferences("face", Context.MODE_PRIVATE)
-    private val _accelerator = MutableStateFlow(FaceAccelerator.byName(prefs.getString(KEY_ACCEL, null)))
+    private val _accelerator = MutableStateFlow(
+        if (Platform.desktop) FaceAccelerator.PC else FaceAccelerator.byName(prefs.getString(KEY_ACCEL, null))
+    )
     val accelerator: StateFlow<FaceAccelerator> = _accelerator.asStateFlow()
     /** What the current / last scan actually ran on (e.g. after a GPU fallback); null before the first scan. */
     private val _backendLabel = MutableStateFlow<String?>(null)
@@ -171,6 +176,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                 throw e
             } catch (e: Exception) {
                 e.printStackTrace()
+                _backendLabel.value = "The scan could not run: ${e.message ?: e.javaClass.simpleName}"
+                if (Platform.desktop) Toast.makeText(appContext, _backendLabel.value, Toast.LENGTH_LONG).show()
             }
             if (needsGrouping(scanned)) groupPeople(folderPath, scanned, faces)
             _status.value = ScanStatus.Completed(scanned, faces)
@@ -264,16 +271,20 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         val cpuWorkers = cores.coerceIn(1, 8)
         if (todo.isEmpty()) return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer })
         _status.value = ScanStatus.Scanning(0, todo.size, 0, "Connecting to the PC…")
-        val health = withContext(Dispatchers.IO) { RemoteFaceAnalyzer.check(pcEndpoint) }
+        // Windows app: this PC is the NVIDIA PC. Its server is started here, and there is no CPU fallback.
+        val endpoint = if (Platform.desktop) Platform.startFaceServer() else pcEndpoint
+        val health = withContext(Dispatchers.IO) { RemoteFaceAnalyzer.check(endpoint) }
+        if (!health.ok && Platform.desktop) throw IllegalStateException(health.message)
         if (!health.ok) {
             _backendLabel.value = "CPU · $cpuWorkers photos at once (NVIDIA PC: ${health.message})"
             return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer })
         }
-        val remote = RemoteFaceAnalyzer(pcEndpoint)
+        val remote = RemoteFaceAnalyzer(endpoint)
         val total = todo.size
         val cpu = Semaphore(cpuWorkers)
         val next = AtomicInteger(0)
         val onPhone = AtomicInteger(0)
+        val failedHere = AtomicInteger(0)
         val downUntil = AtomicLong(0L)
         val lastError = AtomicReference<String?>(null)
         val results = Channel<ScannedFile>(64)
@@ -299,6 +310,9 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                             downUntil.set(System.currentTimeMillis() + PC_RETRY_MS)
                         }
                     }
+                    if (faces == null && Platform.desktop) {                // server failed: left for the next scan
+                        failedHere.incrementAndGet(); continue
+                    }
                     if (faces == null) {                                    // PC down: this photo on the phone
                         onPhone.incrementAndGet()
                         faces = cpu.withPermit {
@@ -318,6 +332,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
             saveResults(results, total)
         } finally {
             val fell = onPhone.get()
+            if (failedHere.get() > 0) _backendLabel.value = "${failedHere.get()} photos could not be analysed and will be " +
+                "tried again by the next scan (${lastError.get()?.take(120)})"
             if (fell > 0) _backendLabel.value = "NVIDIA PC · $fell photos done on the phone because the PC failed " +
                 "(${lastError.get()?.take(80)})"
         }
@@ -605,7 +621,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                 moves.firstNotNullOfOrNull { (from, to) ->
                     when {
                         path == from -> to
-                        path.startsWith("$from/") -> to + path.substring(from.length)
+                        path.startsWith(from + File.separator) -> to + path.substring(from.length)
                         else -> null
                     }
                 }
@@ -618,7 +634,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         if (paths.isEmpty()) return@withContext
         val affected = storeMutex.withLock {
             database.forgetPaths(paths)
-            if (storeLoaded) store.removeFilesWhere { p -> paths.any { p == it || p.startsWith("$it/") } } else emptySet()
+            if (storeLoaded) store.removeFilesWhere { p -> paths.any { p == it || p.startsWith(it + File.separator) } } else emptySet()
         }
         for (person in affected) refreshCover(person)
     }
@@ -667,6 +683,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
 
     /** Detects faces in a user-picked photo, largest first. Falls back to the centre square for tight avatar crops. */
     suspend fun analyzeQueryImage(bitmap: Bitmap): List<QueryFace> = withContext(Dispatchers.Default) {
+        analyzeQueryRemotely(bitmap)?.let { return@withContext it }
         val found = analyzer.analyze(bitmap, keepAligned = true, maxFaces = 12)
         if (found.isNotEmpty()) return@withContext found.map { QueryFace(it.aligned!!, it.embedding) }
         val side = min(bitmap.width, bitmap.height)

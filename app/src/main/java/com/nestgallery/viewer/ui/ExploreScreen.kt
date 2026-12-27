@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui
 
+import com.nestgallery.viewer.data.onRightClick
 import androidx.compose.foundation.background
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.clickable
@@ -389,7 +390,7 @@ private fun ExploreImageRow(entry: DocEntry, root: DocEntry, showNames: Boolean,
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).onRightClick { onLongClick() }
             .padding(bottom = 12.dp)
     ) {
         Box(Modifier.fillMaxWidth()) {

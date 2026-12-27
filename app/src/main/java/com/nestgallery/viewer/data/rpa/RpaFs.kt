@@ -41,7 +41,7 @@ object RpaFs {
     fun isArchive(f: File): Boolean = isArchiveName(f.name) && f.isFile && RpaArchive.looksValid(f)
 
     /** A path inside an archive (its virtual folder or a member). */
-    fun isVirtual(f: File): Boolean = root?.let { f.path.startsWith(it.path + "/") } ?: false
+    fun isVirtual(f: File): Boolean = root?.let { f.path.startsWith(it.path + File.separator) } ?: false
 
     /** Archive paths can't be moved, renamed or deleted; [f] is one, or the archive opened as a folder is not. */
     fun isReadOnly(f: File): Boolean = isVirtual(f)
@@ -115,7 +115,7 @@ object RpaFs {
     private fun resolve(f: File): Pair<Opened?, String>? {
         val r = root ?: return null
         if (isVirtual(f)) {
-            val rest = f.path.removePrefix(r.path + "/")
+            val rest = f.path.removePrefix(r.path + File.separator).replace(File.separatorChar, '/')
             val id = rest.substringBefore('/')
             val rel = if ('/' in rest) rest.substringAfter('/') else ""
             val o = opened[id] ?: File(r, "$id.src").takeIf { it.isFile }?.readText()?.let { open(File(it)) }?.takeIf { it.dir.name == id }

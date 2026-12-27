@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.nsfw
 
+import com.nestgallery.viewer.data.Platform
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -152,7 +153,7 @@ class NsfwScannerManager private constructor(private val appContext: Context) {
      */
     private fun openAnalyzer(m: NsfwModel, requested: NsfwAccelerator): Pair<NsfwAnalyzer, NsfwBackend> {
         val chain = when (requested) {
-            NsfwAccelerator.AUTO -> listOf(NsfwAccelerator.NPU, NsfwAccelerator.GPU, NsfwAccelerator.CPU)
+            NsfwAccelerator.AUTO -> if (Platform.desktop) listOf(NsfwAccelerator.CPU) else listOf(NsfwAccelerator.NPU, NsfwAccelerator.GPU, NsfwAccelerator.CPU)
             NsfwAccelerator.CPU -> listOf(NsfwAccelerator.CPU)
             else -> listOf(requested, NsfwAccelerator.CPU)
         }
@@ -214,7 +215,7 @@ class NsfwScannerManager private constructor(private val appContext: Context) {
     suspend fun speedTest(m: NsfwModel, onResult: (SpeedResult) -> Unit) = withContext(Dispatchers.Default) {
         if (isScanning()) return@withContext
         dropAnalyzer()
-        for (accel in listOf(NsfwAccelerator.NPU, NsfwAccelerator.GPU, NsfwAccelerator.CPU)) {
+        for (accel in if (Platform.desktop) listOf(NsfwAccelerator.CPU) else listOf(NsfwAccelerator.NPU, NsfwAccelerator.GPU, NsfwAccelerator.CPU)) {
             if (accel != NsfwAccelerator.CPU && accel.name in crashedAccelerators()) {
                 onResult(SpeedResult(accel, null, 0, "Skipped: it crashed the app before")); continue
             }
@@ -409,8 +410,8 @@ class NsfwScannerManager private constructor(private val appContext: Context) {
         if (isScanning()) return
         ensureLoaded()
         withContext(Dispatchers.IO) { database.clearFolder(_model.value.id, folderPath) }
-        val root = folderPath.trimEnd('/')
-        results.keys.removeIf { it == root || it.startsWith("$root/") }
+        val root = folderPath.trimEnd(File.separatorChar, '/')
+        results.keys.removeIf { it == root || it.startsWith(root + File.separator) }
         _revision.value++
     }
 

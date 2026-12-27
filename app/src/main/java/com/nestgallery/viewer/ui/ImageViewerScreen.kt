@@ -2,6 +2,12 @@
 
 package com.nestgallery.viewer.ui
 
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import com.nestgallery.viewer.data.onMouseWheel
+import com.nestgallery.viewer.data.OnNavKey
+import com.nestgallery.viewer.data.NavKey
+import com.nestgallery.viewer.data.Platform
 import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
@@ -147,6 +153,20 @@ fun ImageViewerScreen(
         }
     }
 
+    // Windows: arrow keys and on-screen arrows (a mouse can't swipe the pager)
+    val scope = rememberCoroutineScope()
+    fun go(page: Int) { if (page in images.indices && !playerLocked) scope.launch { pagerState.scrollToPage(page) } }
+    OnNavKey { key ->
+        when (key) {
+            NavKey.PREVIOUS -> { go(pagerState.currentPage - 1); true }
+            NavKey.NEXT -> { go(pagerState.currentPage + 1); true }
+            NavKey.FIRST -> { go(0); true }
+            NavKey.LAST -> { go(images.lastIndex); true }
+            NavKey.INFO -> { infoEntry = if (infoEntry == null) currentEntry else null; true }
+            else -> false
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
             state = pagerState,
@@ -209,6 +229,11 @@ fun ImageViewerScreen(
             }
         }
 
+        if (Platform.desktop && chromeVisible && !playerLocked) {
+            if (pagerState.currentPage > 0) PageArrow(true, Modifier.align(Alignment.CenterStart)) { go(pagerState.currentPage - 1) }
+            if (pagerState.currentPage < images.lastIndex) PageArrow(false, Modifier.align(Alignment.CenterEnd)) { go(pagerState.currentPage + 1) }
+        }
+
         // Picking for another app: always visible (also over videos), so the choice is never hidden behind a tap.
         if (pick != null) PickViewerBar(
             pick = pick,
@@ -261,6 +286,15 @@ private fun ZoomableImage(entry: DocEntry, isCurrentPage: Boolean, onTap: () -> 
             scale = s
         }
 
+        if (isCurrentPage) OnNavKey { key ->
+            when (key) {
+                NavKey.ZOOM_IN -> { zoomTo((scale * 1.3f).coerceAtMost(MAX_ZOOM), center); true }
+                NavKey.ZOOM_OUT -> { zoomTo((scale / 1.3f).coerceAtLeast(1f), center); true }
+                NavKey.ZOOM_RESET -> { scale = 1f; offset = Offset.Zero; true }
+                else -> false
+            }
+        }
+
         AsyncImage(
             model = entry.file,
             contentDescription = entry.name,
@@ -277,6 +311,10 @@ private fun ZoomableImage(entry: DocEntry, isCurrentPage: Boolean, onTap: () -> 
         Box(
             Modifier
                 .fillMaxSize()
+                .onMouseWheel { notches, at ->
+                    anim?.cancel()
+                    zoomTo((scale * Math.pow(1.2, notches.toDouble()).toFloat()).coerceIn(1f, MAX_ZOOM), at)
+                }
                 .pointerInput(entry.file, box) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -361,7 +399,18 @@ private fun ZoomableImage(entry: DocEntry, isCurrentPage: Boolean, onTap: () -> 
     }
 }
 
-private const val MAX_ZOOM = 5f
+/** Round previous / next button at the side of the window (Windows). */
+@Composable
+private fun PageArrow(back: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = modifier.padding(12.dp).size(48.dp).background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)) {
+        Icon(
+            if (back) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = if (back) "Previous" else "Next", tint = Color.White, modifier = Modifier.size(32.dp)
+        )
+    }
+}
+
+private val MAX_ZOOM = if (Platform.desktop) 12f else 5f
 private const val DOUBLE_TAP_ZOOM = 2.5f
 
 /** The viewer's bottom bar while another app is picking: Select (single pick), or a check toggle and Done (several). */

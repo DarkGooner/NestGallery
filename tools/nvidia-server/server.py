@@ -388,7 +388,14 @@ def main():
     ap.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = USB only (adb reverse); 0.0.0.0 = also Wi-Fi")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--allow-cpu", action="store_true", help="testing only: serve on the CPU if CUDA is missing")
+    ap.add_argument("--exit-with-stdin", action="store_true", help="stop when stdin closes (the Windows app starts the server as its child)")
     a = ap.parse_args()
+    if a.exit_with_stdin:
+        def watch():
+            try:
+                while sys.stdin.buffer.read(1): pass
+            finally: os._exit(0)
+        threading.Thread(target=watch, daemon=True).start()
     recs, det, provider, precision = load_sessions(a.allow_cpu)
     batcher = Batcher(recs)
     detector = Detector(det)

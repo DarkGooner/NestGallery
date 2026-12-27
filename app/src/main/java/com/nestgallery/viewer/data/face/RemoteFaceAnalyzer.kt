@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.face
 
+import com.nestgallery.viewer.data.Platform
 import android.graphics.Bitmap
 import android.graphics.RectF
 import org.json.JSONObject
@@ -29,7 +30,7 @@ class RemoteFaceAnalyzer(endpoint: String) {
     fun prepare(file: File): ByteArray? {
         val ext = file.extension.lowercase()
         val len = file.length()
-        if (ext in RAW_TYPES && len in 1..RAW_MAX_BYTES) return try { file.readBytes() } catch (e: IOException) { null }
+        if (ext in RAW_TYPES && len in 1..(if (Platform.desktop) RAW_MAX_LOCAL else RAW_MAX_BYTES)) return try { file.readBytes() } catch (e: IOException) { null }
         val bmp = FaceImageLoader.decodeFile(file) ?: return null
         return try {
             ByteArrayOutputStream(256 shl 10).also { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
@@ -82,6 +83,8 @@ class RemoteFaceAnalyzer(endpoint: String) {
         private const val FACE_FLOATS = 4 + 10 + 2 + DIM
         /** Up to this size a JPEG / PNG / WebP is sent as it is: reading it is far cheaper than decoding it. */
         private const val RAW_MAX_BYTES = 400L * 1024
+        /** Windows app: the server is on this machine, so originals go as they are and it decodes them (its limit: 40 MB). */
+        private const val RAW_MAX_LOCAL = 38L * 1024 * 1024
         private val RAW_TYPES = setOf("jpg", "jpeg", "png", "webp")
         private const val JPEG_QUALITY = 90
 

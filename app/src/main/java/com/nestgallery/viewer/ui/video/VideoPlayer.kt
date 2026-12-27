@@ -1,5 +1,10 @@
 package com.nestgallery.viewer.ui.video
 
+import androidx.compose.material.icons.filled.Fullscreen
+import com.nestgallery.viewer.data.onMouseWheel
+import com.nestgallery.viewer.data.OnNavKey
+import com.nestgallery.viewer.data.NavKey
+import com.nestgallery.viewer.data.Platform
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -353,7 +358,26 @@ fun VideoPlayer(
     val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var volume by remember { mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume) }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    fun setVolume(v: Float) {
+        volume = v.coerceIn(0f, 1f)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (volume * maxVolume).roundToInt(), 0)
+        hud = Hud(if (volume == 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            "Volume ${(volume * 100).roundToInt()}%", volume)
+    }
+    var volumeBeforeMute by remember { mutableFloatStateOf(1f) }
+    if (isCurrentPage) OnNavKey(enabled = !locked) { key ->
+        when (key) {
+            NavKey.PLAY_PAUSE -> { playPause(); true }
+            NavKey.SEEK_BACK -> { seekBy(-10_000); hud = Hud(Icons.Default.Replay10, "−10 s"); true }
+            NavKey.SEEK_FORWARD -> { seekBy(10_000); hud = Hud(Icons.Default.Forward10, "+10 s"); true }
+            NavKey.VOLUME_UP -> { setVolume(volume + 0.05f); true }
+            NavKey.VOLUME_DOWN -> { setVolume(volume - 0.05f); true }
+            NavKey.MUTE -> { if (volume > 0f) { volumeBeforeMute = volume; setVolume(0f) } else setVolume(volumeBeforeMute); true }
+            else -> false
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black).onMouseWheel { notches, _ -> if (!locked) setVolume(volume + 0.05f * notches) }) {
         key(controller) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -405,7 +429,7 @@ fun VideoPlayer(
                     var leftSide = true
                     detectVerticalDragGestures(
                         onDragStart = { p ->
-                            leftSide = p.x < size.width / 2f
+                            leftSide = !Platform.desktop && p.x < size.width / 2f    // no screen brightness on a PC
                             if (!leftSide) volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
                         },
                         onVerticalDrag = { change, dy ->
@@ -543,6 +567,7 @@ fun VideoPlayer(
                         onSpeed = { sheet = Sheet.SETTINGS },
                         onLoop = { loop = !loop; prefs.loop = loop; hud = Hud(if (loop) Icons.Default.RepeatOne else Icons.Default.Repeat, if (loop) "Loop on" else "Loop off") },
                         onRotate = {
+                            if (Platform.desktop) { Platform.toggleFullscreen(); return@QuickActions }
                             val a = activity ?: return@QuickActions
                             val landscape = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
                             a.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -688,7 +713,8 @@ private fun QuickActions(
         ActionButton(Icons.Default.AspectRatio, scale.label, onScale)
         ActionButton(Icons.Default.Speed, if (rate == 1f) "1×" else "${trimRate(rate)}×", onSpeed, highlighted = rate != 1f)
         ActionButton(if (loop) Icons.Default.RepeatOne else Icons.Default.Repeat, "Loop", onLoop, highlighted = loop)
-        ActionButton(Icons.Default.ScreenRotation, "Rotate", onRotate)
+        if (Platform.desktop) ActionButton(Icons.Default.Fullscreen, "Full screen", onRotate)
+        else ActionButton(Icons.Default.ScreenRotation, "Rotate", onRotate)
         Spacer(Modifier.weight(1f))
         Text(if (hardware) "HW" else "SW", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(end = 8.dp))

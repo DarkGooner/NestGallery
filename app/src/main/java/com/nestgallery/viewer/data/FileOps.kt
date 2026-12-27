@@ -67,6 +67,9 @@ class FileOps private constructor(private val appContext: Context) {
 
     fun clearClip() { _clip.value = null }
 
+    /** Re-read everything (Windows: F5, or files changed by another program). */
+    fun refresh() = changed()
+
     fun cancel() { cancelled = true }
 
     val busy: Boolean get() = job?.isActive == true
@@ -145,7 +148,7 @@ class FileOps private constructor(private val appContext: Context) {
         val sources = files.filter { it.exists() }.distinctBy { it.absolutePath }
         val destCanon = dest.canonicalPath
         // a folder can't go into itself or one of its own subfolders
-        sources.firstOrNull { it.isDirectory && (destCanon == it.canonicalPath || destCanon.startsWith(it.canonicalPath + "/")) }?.let {
+        sources.firstOrNull { it.isDirectory && (destCanon == it.canonicalPath || destCanon.startsWith(it.canonicalPath + File.separator)) }?.let {
             return "Can't put \"${it.name}\" inside itself"
         }
         if (!dest.isDirectory && !dest.mkdirs()) return "Couldn't open ${dest.name}"
@@ -291,6 +294,7 @@ class FileOps private constructor(private val appContext: Context) {
         fun getInstance(context: Context): FileOps =
             instance ?: synchronized(this) { instance ?: FileOps(context.applicationContext).also { instance = it } }
 
+        private val WINDOWS_RESERVED = Regex("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?")
         const val ARCHIVE_READ_ONLY = "Files inside an archive can't be changed"
 
         /** A Ren'Py archive opened as a folder, or a folder inside one: nothing can be added there. */
@@ -302,7 +306,8 @@ class FileOps private constructor(private val appContext: Context) {
             return when {
                 n.isEmpty() -> "Enter a name"
                 n == "." || n == ".." -> "That name isn't allowed"
-                n.any { it == '/' || it == '\u0000' } -> "A name can't contain /"
+                n.any { it in Platform.illegalNameChars || it < ' ' } -> "A name can't contain ${Platform.illegalNameChars.toList().joinToString(" ")}"
+                Platform.desktop && (n.endsWith(".") || WINDOWS_RESERVED.matches(n)) -> "Windows doesn't allow that name"
                 n.toByteArray().size > 255 -> "That name is too long"
                 else -> null
             }
@@ -319,7 +324,7 @@ class FileOps private constructor(private val appContext: Context) {
             isCancelled: () -> Boolean = { false },
             onFile: (index: Int, name: String) -> Unit = { _, _ -> }
         ): Int {
-            val base = folder.canonicalPath + "/"
+            val base = folder.canonicalPath + File.separator
             var failed = 0
             for ((i, member) in members.withIndex()) {
                 if (isCancelled()) break

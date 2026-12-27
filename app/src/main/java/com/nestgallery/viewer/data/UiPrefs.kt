@@ -21,7 +21,7 @@ class UiPrefs private constructor(context: Context) {
 
     /** Photos per row in the gallery's timelines (changed by pinching). */
     var galleryColumns: Int
-        get() = prefs.getInt("gallery_columns", 4)
+        get() = prefs.getInt("gallery_columns", Platform.defaultColumns)
         set(v) { prefs.edit().putInt("gallery_columns", v).apply() }
 
     /** File explorer: skip dotfiles / dotfolders. */

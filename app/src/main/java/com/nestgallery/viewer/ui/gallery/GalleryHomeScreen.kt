@@ -1,8 +1,8 @@
 package com.nestgallery.viewer.ui.gallery
 
+import com.nestgallery.viewer.data.Platform
 import com.nestgallery.viewer.ui.PullTarget
 import com.nestgallery.viewer.ui.NestPullToRefresh
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -180,7 +180,7 @@ fun GalleryHomeScreen(
             }
         },
         bottomBar = {
-            if (!selecting) {
+            if (!selecting && !Platform.desktop) {     // Windows has a side rail instead
                 NavigationBar {
                     NavTab(tab == GalleryTab.ALBUMS, "Albums", Icons.Filled.PhotoLibrary, Icons.Outlined.PhotoLibrary) { onTabChange(GalleryTab.ALBUMS) }
                     NavTab(tab == GalleryTab.PHOTOS, "Photos", Icons.Filled.Photo, Icons.Outlined.Photo) { onTabChange(GalleryTab.PHOTOS) }
@@ -250,7 +250,7 @@ private fun EmptyLibrary(modifier: Modifier) {
         Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(56.dp))
         Text("No photos or videos yet", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
         Text(
-            "Photos and videos on this phone show up here. Folders with a .nomedia file are only shown in the file explorer view.",
+            if (Platform.desktop) "Photos and videos in the opened folder and its subfolders show up here." else "Photos and videos on this phone show up here. Folders with a .nomedia file are only shown in the file explorer view.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp)
@@ -267,7 +267,7 @@ private fun AlbumsGrid(items: List<MediaItem>, padding: PaddingValues, onOpenAlb
     val state = rememberKeptGridState("gallery:albums|", albums.size + 1)
     LazyVerticalGrid(
         state = state,
-        columns = GridCells.Adaptive(150.dp),
+        columns = GridCells.Adaptive(if (Platform.desktop) 176.dp else 150.dp),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = padding.calculateTopPadding() + 4.dp, bottom = padding.calculateBottomPadding() + 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

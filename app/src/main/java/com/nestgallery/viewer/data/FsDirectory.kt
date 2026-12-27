@@ -55,7 +55,7 @@ private val videoExtensions = setOf(
 private fun String.extension(): String = substringAfterLast('.', "").lowercase()
 private fun isMediaName(name: String) = name.extension() in imageExtensions || name.extension() in videoExtensions
 private fun isVideoName(name: String) = name.extension() in videoExtensions
-fun isMediaPath(path: String) = isMediaName(path.substringAfterLast('/'))
+fun isMediaPath(path: String) = isMediaName(path.substringAfterLast(File.separatorChar))
 
 /** True for dotfiles/dotfolders - the standard Unix/Android "hidden" convention. */
 private fun isHiddenName(name: String) = name.startsWith(".")
@@ -109,7 +109,7 @@ private val byNaturalName = Comparator<DocEntry> { a, b -> naturalCompare(a.name
 private fun childrenOf(dir: File, withModified: Boolean): List<RpaFs.Node>? {
     RpaFs.list(dir)?.let { return it }
     val files = dir.listFiles() ?: return null
-    return files.map { f ->
+    return files.filterNot { Platform.neverList(it) }.map { f ->
         val isDir = f.isDirectory
         val archive = !isDir && RpaFs.enabled && RpaFs.isArchiveName(f.name) && RpaFs.isArchive(f)
         RpaFs.Node(f, f.name, isDir || archive, if (isDir) 0L else f.length(), if (withModified) f.lastModified() else 0L, archive)
@@ -165,7 +165,7 @@ fun countMediaFast(dir: File): Int {
 /** The root of accessible shared storage, once All Files Access is granted. */
 fun storageRootEntry(): DocEntry {
     val root = Environment.getExternalStorageDirectory()
-    return DocEntry(file = root, name = "Storage", isDirectory = true, size = 0L, isVideo = false)
+    return DocEntry(file = root, name = Platform.rootLabel, isDirectory = true, size = 0L, isVideo = false)
 }
 
 private const val EXPLORE_BATCH_SIZE = 300

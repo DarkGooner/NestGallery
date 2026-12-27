@@ -16,3 +16,9 @@ captures/
 # face-eval embedding cache (tools/face-eval/embed.py)
 /tools/face-eval/emb/
 __pycache__/
+desktop/build/
+desktop/vlc/
+desktop/NestGallery-data/
+desktop/packaging/launcher/app.zip
+desktop/packaging/launcher/*.exe
+desktop/packaging/launcher/*.syso

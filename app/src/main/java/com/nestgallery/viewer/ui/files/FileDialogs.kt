@@ -1,11 +1,9 @@
 package com.nestgallery.viewer.ui.files
 
-import android.content.ClipData
+import com.nestgallery.viewer.data.Platform
 import android.content.Context
-import android.content.Intent
 import android.text.format.DateFormat
 import android.text.format.Formatter
-import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -80,7 +78,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
 import com.nestgallery.viewer.data.FileOps
 import com.nestgallery.viewer.data.UiPrefs
 import com.nestgallery.viewer.data.rpa.RpaFs
@@ -136,9 +133,9 @@ fun RowScope.FileSelectionActions(
                 add(MenuAction("Extract here", Icons.Default.Unarchive) { ops.extract(files, dest = null); onDone() })
                 add(MenuAction("Extract to…", Icons.Default.Unarchive) { extractPicker = true })
             }
-            add(MenuAction("Share", Icons.Default.Share, enabled = any) { scope.launch { shareFiles(context, onDisk(files)) } })
-            add(MenuAction("Add to Favourites (photo picker)", Icons.Default.Star, enabled = any) { setFavorite(files, true) })
-            add(MenuAction("Remove from Favourites", Icons.Default.StarBorder, enabled = any) { setFavorite(files, false) })
+            add(MenuAction(if (Platform.desktop) "Copy files to clipboard" else "Share", Icons.Default.Share, enabled = any) { scope.launch { shareFiles(context, onDisk(files)) } })
+            if (!Platform.desktop) add(MenuAction("Add to Favourites (photo picker)", Icons.Default.Star, enabled = any) { setFavorite(files, true) })
+            if (!Platform.desktop) add(MenuAction("Remove from Favourites", Icons.Default.StarBorder, enabled = any) { setFavorite(files, false) })
             add(MenuAction("Rename", Icons.Default.DriveFileRenameOutline, enabled = writable && files.size == 1) { renaming = true })
             add(MenuAction("Cut", Icons.Default.ContentCut, enabled = writable) { ops.setClip(files, cut = true); onDone() })
             add(MenuAction("Copy", Icons.Default.ContentCopy, enabled = any) { ops.setClip(files, cut = false); onDone() })
@@ -334,7 +331,7 @@ fun DeleteDialog(files: List<File>, onDismiss: () -> Unit, onConfirm: () -> Unit
         text = {
             Text(
                 (if (folders > 0) "Folders are deleted with everything in them. " else "") +
-                    "${if (n == 1) "It" else "They"} will be permanently deleted from this phone. This can't be undone."
+                    "${if (n == 1) "It" else "They"} will be permanently deleted from this ${if (Platform.desktop) "PC" else "phone"}. This can't be undone."
             )
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
@@ -402,7 +399,7 @@ fun FolderPickerDialog(
     val prefs = remember { UiPrefs.getInstance(context) }
     val ops = remember { FileOps.getInstance(context) }
     val root = remember { storageRootEntry().file }
-    var current by remember { mutableStateOf(start?.takeIf { it.isDirectory && it.path.startsWith(root.path) } ?: root) }
+    var current by remember { mutableStateOf(start?.takeIf { it.isDirectory && it.toPath().startsWith(root.toPath()) } ?: root) }
     var reload by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     val folders by produceState<List<File>?>(null, current, reload) {
@@ -414,7 +411,7 @@ fun FolderPickerDialog(
     }
     val crumbs = remember(current) {
         generateSequence(current) { f -> if (f.path == root.path) null else f.parentFile }
-            .takeWhile { it.path.startsWith(root.path) }
+            .takeWhile { it.toPath().startsWith(root.toPath()) }
             .toList().reversed()
     }
     fun pick(dir: File) = onPick(dir)
@@ -443,7 +440,7 @@ fun FolderPickerDialog(
                             modifier = Modifier.clip(CircleShape).clickable(enabled = !last) { current = f }
                         ) {
                             Text(
-                                if (f.path == root.path) "Storage" else f.name,
+                                if (f.path == root.path) Platform.rootLabel else f.name,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (last) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -470,7 +467,7 @@ fun FolderPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        if (current.path == root.path) "Storage" else current.name,
+                        if (current.path == root.path) Platform.rootLabel else current.name,
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -507,32 +504,6 @@ private fun FolderLine(name: String, icon: androidx.compose.ui.graphics.vector.I
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-// ---- sharing -------------------------------------------------------------------------------------------------------
-
-/** The system share sheet for [files] (folders are skipped), as read-only content:// URIs from the app's FileProvider. */
-fun shareFiles(context: Context, files: List<File>) {
-    val shareable = files.filter { it.isFile }
-    if (shareable.isEmpty()) { Toast.makeText(context, "Folders can't be shared", Toast.LENGTH_SHORT).show(); return }
-    val authority = context.packageName + ".files"
-    val uris = try {
-        ArrayList(shareable.map { FileProvider.getUriForFile(context, authority, it) })
-    } catch (e: IllegalArgumentException) {
-        Toast.makeText(context, "These files can't be shared", Toast.LENGTH_SHORT).show(); return
-    }
-    val types = shareable.map { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension.lowercase()) ?: "*/*" }.distinct()
-    val type = types.singleOrNull() ?: types.map { it.substringBefore('/') }.distinct().singleOrNull()?.let { "$it/*" } ?: "*/*"
-    val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
-    else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-    send.type = type
-    send.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
-        context.startActivity(Intent.createChooser(send, null))
-    } catch (e: Exception) {
-        Toast.makeText(context, "No app to share with", Toast.LENGTH_SHORT).show()
     }
 }
 

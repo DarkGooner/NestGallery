@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui
 
+import com.nestgallery.viewer.data.onRightClick
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -475,7 +476,7 @@ private fun FolderRow(entry: DocEntry, selected: Boolean?, onClick: () -> Unit, 
         modifier = Modifier
             .fillMaxWidth()
             .background(if (selected == true) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).onRightClick { onLongClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -521,7 +522,7 @@ private fun ImageRow(entry: DocEntry, showNames: Boolean, selected: Boolean?, on
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).onRightClick { onLongClick() }
             .padding(bottom = 12.dp)
     ) {
         Box(Modifier.fillMaxWidth()) {
@@ -567,7 +568,7 @@ private fun FolderTile(entry: DocEntry, selected: Boolean?, onClick: () -> Unit,
     Column(
         modifier = Modifier
             .padding(4.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).onRightClick { onLongClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
