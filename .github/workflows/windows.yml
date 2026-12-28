@@ -130,11 +130,15 @@ jobs:
           Click 90 207            # Folders
           Shot 8-folders
           Click 775 63            # Mount folder...
-          Keys "$pwd\desktop\packaging\testmedia\Videos"
+          New-Item -ItemType Directory "$pwd\t2\Second" -Force | Out-Null
+          Copy-Item desktop\packaging\testmedia\astronaut.jpg t2\Second
+          Keys "$pwd\t2\Second"
           Keys "{ENTER}"
           Shot 9-dialog
           Click 454 473
           Shot 10-two-mounted
+          Click 574 137           # unmount the first
+          Shot 11-unmounted
           Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
