@@ -399,20 +399,22 @@ fun FolderPickerDialog(
     val prefs = remember { UiPrefs.getInstance(context) }
     val ops = remember { FileOps.getInstance(context) }
     val root = remember { storageRootEntry().file }
-    var current by remember { mutableStateOf(start?.takeIf { it.isDirectory && it.toPath().startsWith(root.toPath()) } ?: root) }
+    // the root itself is only a list on Windows (the mounted folders): nothing can be put there
+    val tops = remember { if (Platform.isMountsRoot(root)) Platform.mountedFolders() else listOf(root) }
+    var current by remember { mutableStateOf(start?.takeIf { s -> s.isDirectory && tops.any { s.toPath().startsWith(it.toPath()) } } ?: root) }
+    val pickable = !Platform.isMountsRoot(current)
     var reload by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     val folders by produceState<List<File>?>(null, current, reload) {
         value = null
         value = withContext(Dispatchers.IO) {
+            if (!pickable) return@withContext tops.filter { it.isDirectory }
             (current.listFiles { f -> f.isDirectory && (!prefs.hideHidden || !f.name.startsWith(".")) } ?: emptyArray())
                 .sortedWith { a, b -> naturalCompare(a.name, b.name) }
         }
     }
     val crumbs = remember(current) {
-        generateSequence(current) { f -> if (f.path == root.path) null else f.parentFile }
-            .takeWhile { it.toPath().startsWith(root.toPath()) }
-            .toList().reversed()
+        generateSequence(current) { f -> if (f.path == root.path) null else if (f in tops) root else f.parentFile }.toList().reversed()
     }
     fun pick(dir: File) = onPick(dir)
 
@@ -424,7 +426,7 @@ fun FolderPickerDialog(
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Cancel") } },
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     actions = {
-                        IconButton(onClick = { creating = true }) { Icon(Icons.Default.CreateNewFolder, contentDescription = "New folder") }
+                        IconButton(onClick = { creating = true }, enabled = pickable) { Icon(Icons.Default.CreateNewFolder, contentDescription = "New folder") }
                     }
                 )
                 // breadcrumb, tappable
@@ -440,7 +442,7 @@ fun FolderPickerDialog(
                             modifier = Modifier.clip(CircleShape).clickable(enabled = !last) { current = f }
                         ) {
                             Text(
-                                if (f.path == root.path) Platform.rootLabel else f.name,
+                                if (f.path == root.path) Platform.rootLabel else if (f in tops) Platform.mountLabel(f) else f.name,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (last) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -457,7 +459,7 @@ fun FolderPickerDialog(
                         list.isEmpty() -> item {
                             Text("No folders here", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                         }
-                        else -> items(list, key = { it.path }) { f -> FolderLine(f.name, Icons.Default.Folder) { current = f } }
+                        else -> items(list, key = { it.path }) { f -> FolderLine(if (pickable) f.name else Platform.mountLabel(f), Icons.Default.Folder) { current = f } }
                     }
                 }
                 HorizontalDivider()
@@ -467,14 +469,14 @@ fun FolderPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        if (current.path == root.path) Platform.rootLabel else current.name,
+                        if (!pickable) "Choose a folder" else if (current.path == root.path) Platform.rootLabel else if (current in tops) Platform.mountLabel(current) else current.name,
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     OutlinedButton(onClick = onDismiss) { Text("Cancel") }
-                    Button(onClick = { pick(current) }) { Text(confirmLabel) }
+                    Button(onClick = { pick(current) }, enabled = pickable) { Text(confirmLabel) }
                 }
             }
         }

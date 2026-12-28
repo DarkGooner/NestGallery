@@ -180,7 +180,13 @@ no Android SDK) against small stand-ins for `android.*` / `androidx.*` / `coil.*
 desktop twin with the same name. Differences in shared code go through `Platform` (`data/PlatformFeatures.kt`), so a
 change in `app/` reaches both; compile both after editing shared code.
 
-- Works only inside the folder the user picks (`Mount`); no other folder is listed or scanned.
+- Works only inside the folders the user mounts (`Mount.folders`, any number, 2026-12-28; mount / unmount on the Folders
+  page `MountsScreen`, also Settings and a mounted folder's menu); nothing else is listed or scanned. The top level is a virtual folder
+  (`Mount.TOP`, never on disk): `storageRootEntry()` points at it and `Platform.scopeRoots` / `PathScope` expand it to
+  the mounted folders in every SQL and in-memory scope. Face data of an unmounted folder stays in the database but is not used:
+  `FaceStore` holds only `Platform.libraryScope()`, `FaceScannerManager.onMountsChanged` reloads it, refreshes covers
+  and regroups when the mounted scanned folders differ from meta `grouped_scope`. "Face scan data" lists what unmounted
+  folders hold, with a delete button.
 - Face scan needs an NVIDIA card (`Gpu`, nvidia-smi), else "Sorry, face scan is only available on NVIDIA cards". The user picks an
   install folder; `FaceServer` runs `tools/nvidia-server/setup.ps1` there and starts `server.py` on 127.0.0.1 as a child
   process (`--exit-with-stdin`: it ends with the app). No CPU fallback.

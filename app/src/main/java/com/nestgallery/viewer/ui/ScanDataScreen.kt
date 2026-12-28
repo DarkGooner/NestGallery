@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nestgallery.viewer.data.Platform
+import com.nestgallery.viewer.data.storageRootEntry
 import com.nestgallery.viewer.data.face.FaceScannerManager
 import com.nestgallery.viewer.data.face.ScanStatus
 import com.nestgallery.viewer.data.nsfw.NsfwScannerManager
@@ -59,7 +61,11 @@ import java.io.File
 class ScanDataFolder(val path: String, val detail: String, val deleteText: String)
 
 /** What a scan has stored, as shown at the top of [ScanDataScreen]. */
-class ScanDataSnapshot(val summary: String, val storage: String, val isEmpty: Boolean, val folders: List<ScanDataFolder>)
+class ScanDataSnapshot(
+    val summary: String, val storage: String, val isEmpty: Boolean, val folders: List<ScanDataFolder>,
+    /** Windows: what is stored for folders that are not mounted ("120 photos"); null if nothing. */
+    val unmounted: String? = null
+)
 
 /** Settings > Face scan data. Deleting goes through [FaceScannerManager] so SQLite and the in-memory index stay in step. */
 @Composable
@@ -76,21 +82,25 @@ fun FaceDataScreen(onBack: () -> Unit) {
         deleteAllText = "Every scanned face and person is forgotten, including the names you gave and your " +
             "\"Same person?\" answers. The photos are not touched. This cannot be undone.",
         load = {
-            val t = faces.database.totalStats()
+            val inUse = Platform.libraryScope()
+            val t = if (inUse == null) faces.database.totalStats() else faces.database.getFolderStats(storageRootEntry().file.absolutePath)
+            val (folders, others) = faces.database.scannedFolders().partition { inUse == null || it.path in inUse }
             val (db, thumbs) = faces.storageBytes()
             ScanDataSnapshot(
                 summary = if (t.totalPhotosIndexed == 0 && t.totalPeople == 0) "Nothing stored"
                     else "${plural(t.totalPhotosIndexed, "photo")} · ${plural(t.totalFacesFound, "face")} · " +
                         plural(t.totalPeople, "person", "people"),
                 storage = "Database ${Formatter.formatShortFileSize(context, db)} · thumbnails ${Formatter.formatShortFileSize(context, thumbs)}",
-                isEmpty = t.totalPhotosIndexed == 0 && t.totalPeople == 0,
-                folders = faces.database.scannedFolders().map {
+                isEmpty = t.totalPhotosIndexed == 0 && t.totalPeople == 0 && others.isEmpty(),
+                unmounted = if (others.isEmpty()) null else "${plural(others.sumOf { it.photos }, "photo")} · ${plural(others.sumOf { it.faces }, "face")}",
+                folders = folders.map {
                     ScanDataFolder(it.path, "${plural(it.photos, "photo")} · ${plural(it.faces, "face")}",
                         "Forget the ${plural(it.faces, "face")} found in ${plural(it.photos, "photo")} of \"${folderName(it.path)}\"?")
                 }
             )
         },
         deleteFolder = { faces.deleteFolderData(it) },
+        deleteUnmounted = { faces.deleteUnmountedData() },
         deleteAll = { faces.deleteAllData() },
         onBack = onBack
     )
@@ -110,13 +120,15 @@ fun NsfwDataScreen(onBack: () -> Unit) {
             "folder again redoes them.",
         deleteAllText = "Every NSFW result is forgotten. The photos are not touched. This cannot be undone.",
         load = {
-            val folders = nsfw.database.scannedFolders()
+            val inUse = Platform.libraryScope()
+            val (folders, others) = nsfw.database.scannedFolders().partition { inUse == null || it.path in inUse }
             val photos = folders.sumOf { it.photos }
             val hits = folders.sumOf { it.withDetections }
             ScanDataSnapshot(
                 summary = if (photos == 0) "Nothing stored" else "${plural(photos, "photo")} scanned · $hits with something detected",
                 storage = "Database ${Formatter.formatShortFileSize(context, nsfw.storageBytes())}",
-                isEmpty = photos == 0,
+                isEmpty = photos == 0 && others.isEmpty(),
+                unmounted = if (others.isEmpty()) null else plural(others.sumOf { it.photos }, "photo"),
                 folders = folders.map {
                     ScanDataFolder(it.path, "${plural(it.photos, "photo")} · ${it.withDetections} with something detected",
                         "Forget the NSFW results of ${plural(it.photos, "photo")} in \"${folderName(it.path)}\"?")
@@ -124,6 +136,7 @@ fun NsfwDataScreen(onBack: () -> Unit) {
             )
         },
         deleteFolder = { nsfw.deleteFolderData(it) },
+        deleteUnmounted = { nsfw.deleteUnmountedData() },
         deleteAll = { nsfw.deleteAllData() },
         onBack = onBack
     )
@@ -147,6 +160,7 @@ private fun ScanDataScreen(
     deleteAllText: String,
     load: () -> ScanDataSnapshot,
     deleteFolder: suspend (String) -> Boolean,
+    deleteUnmounted: suspend () -> Boolean,
     deleteAll: suspend () -> Boolean,
     onBack: () -> Unit
 ) {
@@ -155,6 +169,7 @@ private fun ScanDataScreen(
     var reload by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var confirmFolder by remember { mutableStateOf<ScanDataFolder?>(null) }
+    var confirmUnmounted by remember { mutableStateOf(false) }
     var confirmAll by remember { mutableStateOf(false) }
     BackHandler { onBack() }
 
@@ -216,6 +231,20 @@ private fun ScanDataScreen(
                     }
                 }
             }
+            d.unmounted?.let { what ->
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Unmounted folders", style = MaterialTheme.typography.titleSmall)
+                            Text("$what, not used. Mount the folder again to get the results back without a new scan.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { confirmUnmounted = true }, enabled = !scanning && !busy) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete data of unmounted folders")
+                        }
+                    }
+                }
+            }
             if (d.folders.isEmpty()) item {
                 Text(
                     "Nothing scanned yet.",
@@ -252,6 +281,17 @@ private fun ScanDataScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmFolder = null }) { Text("Cancel") } }
+        )
+    }
+    if (confirmUnmounted) {
+        AlertDialog(
+            onDismissRequest = { confirmUnmounted = false },
+            title = { Text("Delete the data of unmounted folders?") },
+            text = { Text("Their scan results are forgotten; mounting them again needs a new scan. The photos are not touched.") },
+            confirmButton = {
+                TextButton(onClick = { confirmUnmounted = false; run { deleteUnmounted() } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnmounted = false }) { Text("Cancel") } }
         )
     }
     if (confirmAll) {

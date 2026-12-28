@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.nsfw
 
+import com.nestgallery.viewer.data.PathScope
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -61,11 +62,11 @@ class NsfwDatabase private constructor(context: Context) :
 
     /** path -> (lastModified, size) for every file under [folderPath] scanned with [model]; one query for the folder. */
     fun loadIndexedFiles(model: String, folderPath: String): HashMap<String, Pair<Long, Long>> {
-        val (eq, lo, hi) = range(folderPath)
+        val scope = PathScope.of(folderPath)
         val out = HashMap<String, Pair<Long, Long>>()
         readableDatabase.rawQuery(
-            "SELECT path, last_modified, size FROM nsfw_files WHERE model = ? AND (path = ? OR (path >= ? AND path < ?))",
-            arrayOf(model, eq, lo, hi)
+            "SELECT path, last_modified, size FROM nsfw_files WHERE model = ? AND ${scope.where("path")}",
+            arrayOf(model, *scope.args)
         ).use { while (it.moveToNext()) out[it.getString(0)] = Pair(it.getLong(1), it.getLong(2)) }
         return out
     }
@@ -119,13 +120,13 @@ class NsfwDatabase private constructor(context: Context) :
 
     /** Forgets [model]'s results under [folderPath] (the next scan redoes them). */
     fun clearFolder(model: String, folderPath: String) {
-        val (eq, lo, hi) = range(folderPath)
-        val where = "model = ? AND (path = ? OR (path >= ? AND path < ?))"
+        val scope = PathScope.of(folderPath)
+        val where = "model = ? AND ${scope.where("path")}"
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("nsfw_detections", where, arrayOf(model, eq, lo, hi))
-            db.delete("nsfw_files", where, arrayOf(model, eq, lo, hi))
+            db.delete("nsfw_detections", where, arrayOf(model, *scope.args))
+            db.delete("nsfw_files", where, arrayOf(model, *scope.args))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

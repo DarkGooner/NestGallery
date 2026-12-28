@@ -80,26 +80,48 @@ fun writeAtomically(file: File, text: String) {
     Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
 }
 
-/** The folder the user opened. The app never lists, scans or changes anything outside it. */
+/** The folders the user mounted. The app never lists, scans or changes anything outside them. */
 object Mount {
     private val prefs = JsonPrefs.get("mount")
-    val current = MutableStateFlow(
-        (System.getenv("NESTGALLERY_FOLDER") ?: prefs.getString("folder", null))?.let(::File)?.takeIf { it.isDirectory }
-    )
-    val root: File? get() = current.value
-    /** The remembered folder when it isn't there (a drive that is not plugged in). */
-    val missing: String? get() = prefs.getString("folder", null)?.takeIf { !File(it).isDirectory }
+    /** Stands for all mounted folders together. Never exists on disk. */
+    val TOP = File(AppDirs.home, "mounted-folders").absoluteFile
+    /** In the order they were mounted; one may be missing for now (a drive that is not plugged in). */
+    val folders = MutableStateFlow(load())
 
-    fun recent(): List<File> = prefs.getString("recent", null)?.split('\n')?.filter { it.isNotBlank() }?.map(::File).orEmpty()
+    private fun load(): List<File> {
+        System.getenv("NESTGALLERY_FOLDER")?.let { v -> return v.split(File.pathSeparatorChar).map(::File).filter { it.isDirectory } }
+        // "folder": the single folder of the first version
+        return (lines("folders") ?: listOfNotNull(prefs.getString("folder", null))).map(::File).distinct()
+    }
+    private fun lines(key: String) = prefs.getString(key, null)?.split('\n')?.filter { it.isNotBlank() }
 
-    fun open(dir: File) {
+    /** Unmounted ones, latest first. */
+    /** Counts changes of [recent]. */
+    val recentRevision = MutableStateFlow(0)
+    fun recent(): List<File> = lines("recent")?.map(::File).orEmpty().filter { it !in folders.value }
+
+    fun add(dir: File): Boolean {
         val f = dir.absoluteFile.normalize()
-        val recent = (listOf(f.path) + recent().map { it.path }).distinct().take(6)
-        prefs.edit().putString("folder", f.path).putString("recent", recent.joinToString("\n")).apply()
-        current.value = f
+        if (f in folders.value) return false
+        save(folders.value + f, recent() - f)
+        return true
     }
 
-    fun label(f: File? = root): String = f?.let { it.name.ifEmpty { it.path } } ?: "Folder"
+    fun remove(dir: File) = save(folders.value - dir, (listOf(dir) + recent()).distinct().take(8))
+
+    fun forgetRecent(dir: File) = save(folders.value, recent() - dir)
+
+    private fun save(now: List<File>, recent: List<File>) {
+        prefs.edit().putString("folders", now.joinToString("\n") { it.path }).putString("recent", recent.joinToString("\n") { it.path }).apply()
+        folders.value = now
+        recentRevision.value++
+    }
+
+    /** The folder's name; two mounted folders with the same name also show where they are. */
+    fun label(f: File): String {
+        val name = f.name.ifEmpty { return f.path }
+        return if (folders.value.any { it != f && it.name.equals(name, ignoreCase = true) }) "$name (${f.parent})" else name
+    }
 }
 
 /** One-line messages at the bottom of the window. */

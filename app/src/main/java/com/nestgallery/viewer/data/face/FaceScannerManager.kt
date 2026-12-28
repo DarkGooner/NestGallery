@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.face
 
+import com.nestgallery.viewer.data.storageRootEntry
 import android.widget.Toast
 import com.nestgallery.viewer.data.analyzeQueryRemotely
 import com.nestgallery.viewer.data.Platform
@@ -114,7 +115,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     val backendLabel: StateFlow<String?> = _backendLabel.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var scanJob: Job? = null
+    @Volatile private var scanJob: Job? = null
     private val paused = MutableStateFlow(false)
 
     private val _status = MutableStateFlow<ScanStatus>(ScanStatus.Idle(FaceDbStats(0, 0, 0)))
@@ -135,11 +136,39 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         storeMutex.withLock {
             if (storeLoaded) return
             withContext(Dispatchers.IO) {
-                database.forEachFace { f -> store.add(f.id, f.path, f.personId, f.quality, f.embedding) }
+                database.forEachFace(Platform.libraryScope()) { f -> store.add(f.id, f.path, f.personId, f.quality, f.embedding) }
             }
             storeLoaded = true
         }
     }
+
+    @Volatile private var mountsJob: Job? = null
+    /** A folder is being unmounted: the scan it stops leaves the grouping to the regrouping that follows. */
+    @Volatile private var mountsChanging = false
+
+    /**
+     * Windows: folders were mounted or unmounted. The index is rebuilt from the mounted folders' faces only, so grouping,
+     * search, counts and covers never use a photo of an unmounted folder. Its rows stay in the database, unused, until it
+     * is mounted again. If that changed which faces are in use, the people are regrouped.
+     */
+    fun onMountsChanged(removed: Boolean) {
+        val running = scanJob
+        val previous = mountsJob
+        if (removed && running?.isActive == true) { mountsChanging = true; running.cancel(); paused.value = false }
+        mountsJob = scope.launch {
+            previous?.join(); running?.join()
+            storeMutex.withLock { storeLoaded = false; store.reset(); mountsChanging = false }
+            ensureStoreLoaded()
+            withContext(Dispatchers.IO) { for (id in store.personSums().keys) refreshCover(id) }
+            _status.value = ScanStatus.Idle(FaceDbStats(0, 0, 0))
+            if (store.size > 0 && database.getMeta(GROUPED_SCOPE_KEY) != groupedScope() && scanJob.let { it == null || it.isCompleted }) regroup(rebuild = false)
+        }
+    }
+
+    /** The mounted folders that hold scanned faces ("" on the phone): people are regrouped when this changes. */
+    private fun groupedScope(): String = Platform.libraryScope()?.let { s ->
+        Platform.mountedFolders().map { it.path }.filter { store.hasFacesIn(it) }.sorted().joinToString("\n")
+    } ?: ""
 
     // ---- scanning ------------------------------------------------------------------------------
 
@@ -158,6 +187,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
             var scanned = 0
             var faces = 0
             try {
+                mountsJob?.join()
                 ensureStoreLoaded()
                 val indexed = withContext(Dispatchers.IO) { database.loadIndexedFiles(folderPath) }
                 val todo = withContext(Dispatchers.IO) {
@@ -171,7 +201,10 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                 scanned = result.first; faces = result.second
             } catch (e: CancellationException) {
                 // fall through to grouping whatever was saved, then rethrow below
-                withContext(NonCancellable) { if (needsGrouping(scanned)) groupPeople(folderPath, scanned, faces) }
+                withContext(NonCancellable) {
+                    if (mountsChanging) database.setMeta(GROUPED_SCOPE_KEY, UNFINISHED)
+                    else if (needsGrouping(scanned)) groupPeople(folderPath, scanned, faces)
+                }
                 _status.value = ScanStatus.Idle(database.getFolderStats(folderPath))
                 throw e
             } catch (e: Exception) {
@@ -454,11 +487,14 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     private suspend fun groupPeople(folderPath: String, scanned: Int, faces: Int, rebuild: Boolean = false) = withContext(Dispatchers.Default) {
         if (!storeLoaded) return@withContext
         _status.value = ScanStatus.Grouping(0, 1000)
+        database.setMeta(GROUPED_SCOPE_KEY, UNFINISHED)          // until it is done: an interrupted run is repeated
         val named = database.namedPersonIds()
         // "Regroup people" (or groups made by an older algorithm): also drop the user's merges / corrections on
         // unnamed people. Named people keep their faces.
         if (rebuild || database.getMeta(CLUSTER_ALGO_KEY) != CLUSTER_ALGO) {
-            withContext(Dispatchers.IO) { database.unassignUnnamedPeople() }
+            // a new algorithm invalidates every group; "Regroup people" only concerns the faces in use
+            val only = if (database.getMeta(CLUSTER_ALGO_KEY) == CLUSTER_ALGO) Platform.libraryScope() else null
+            withContext(Dispatchers.IO) { database.unassignUnnamedPeople(only) }
             store.unassignExcept(named)
             database.setMeta(CLUSTER_ALGO_KEY, CLUSTER_ALGO)
         }
@@ -480,6 +516,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         withContext(Dispatchers.IO) {
             database.applyClustering(changed, res.faceCountByPerson, covers)
             database.setMeta(MAX_PERSON_ID_KEY, (res.nextPersonId - 1).toString())
+            database.setMeta(GROUPED_SCOPE_KEY, groupedScope())
         }
 
         _status.value = ScanStatus.Scanning(scanned, scanned, faces, "Preparing faces…")
@@ -490,7 +527,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     }
 
     /** Nothing new was indexed and the grouping is current: skip the (neighbour-search heavy) regrouping. */
-    private fun needsGrouping(scanned: Int): Boolean = scanned > 0 || database.getMeta(CLUSTER_ALGO_KEY) != CLUSTER_ALGO
+    private fun needsGrouping(scanned: Int): Boolean = scanned > 0 || database.getMeta(CLUSTER_ALGO_KEY) != CLUSTER_ALGO ||
+        (Platform.desktop && database.getMeta(GROUPED_SCOPE_KEY) != groupedScope())
 
     /** DB rejections (by face id) translated to store rows. */
     private fun rejectionsByRow(): Map<Int, Set<Long>> {
@@ -508,14 +546,17 @@ class FaceScannerManager private constructor(private val appContext: Context) {
      * Regroups every person the user has not named from scratch (named people and "not this person" corrections on
      * them are kept). Useful after big imports, or if the incremental grouping drifted.
      */
-    fun rebuildPeople(folderPath: String) {
-        if (scanJob?.isActive == true) return
+    fun rebuildPeople(folderPath: String) { if (scanJob?.isActive != true) regroup(rebuild = true, folderPath) }
+
+    private fun regroup(rebuild: Boolean, folderPath: String = storageRootEntry().file.absolutePath) {
         _status.value = ScanStatus.Grouping(0, 1000)
         startForegroundService()
+        val mounts = mountsJob.takeIf { rebuild }              // else this is called from that job
         scanJob = scope.launch {
             try {
+                mounts?.join()
                 ensureStoreLoaded()
-                groupPeople(folderPath, 0, 0, rebuild = true)
+                groupPeople(folderPath, 0, 0, rebuild)
             } catch (e: CancellationException) {
                 _status.value = ScanStatus.Idle(database.getFolderStats(folderPath))
                 throw e
@@ -594,6 +635,15 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         for (p in gone.paths) store.removeFile(p)
         for (t in gone.thumbnails) File(t).delete()
         for (pid in gone.people) refreshCover(pid)
+        database.vacuum()
+        true
+    }
+
+    /** Windows: forgets the photos of folders that are not mounted. Refused (false) while a scan or regrouping runs. */
+    suspend fun deleteUnmountedData(): Boolean = withContext(Dispatchers.IO) {
+        val inUse = Platform.libraryScope() ?: return@withContext false
+        if (isScanning()) return@withContext false
+        for (f in database.scannedFolders()) if (f.path !in inUse) for (t in database.deleteFolder(f.path).thumbnails) File(t).delete()
         database.vacuum()
         true
     }
@@ -718,6 +768,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     companion object {
         private const val CLUSTER_ALGO_KEY = "cluster_algo"
         private const val CLUSTER_ALGO = "avg-linkage-v2"
+        private const val GROUPED_SCOPE_KEY = "grouped_scope"
+        private const val UNFINISHED = "?"
         private const val MAX_PERSON_ID_KEY = "max_person_id"
         private const val KEY_ACCEL = "accelerator"
         private const val KEY_PROBE = "gpu_probe"

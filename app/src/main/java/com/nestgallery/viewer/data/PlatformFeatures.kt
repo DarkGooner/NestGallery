@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data
 
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -18,6 +19,17 @@ object Platform {
 
     /** What the storage root is called in breadcrumbs. */
     val rootLabel: String get() = "Storage"
+
+    // The Windows app's top level is not a real folder: it lists the folders the user mounted. Not on the phone.
+    fun isMountsRoot(dir: File) = false
+    fun mountedFolders(): List<File> = emptyList()
+    fun isMounted(dir: File) = false
+    fun mountLabel(dir: File): String = dir.name
+    fun unmount(dir: File) {}
+    /** The real folders [folderPath] stands for. */
+    fun scopeRoots(folderPath: String): List<String> = listOf(folderPath)
+    /** Where the scan data in use must come from; null = anywhere. On Windows: the mounted folders only. */
+    internal fun libraryScope(): PathScope? = null
 
     /** Characters a file name can't contain here. */
     const val illegalNameChars = "/"

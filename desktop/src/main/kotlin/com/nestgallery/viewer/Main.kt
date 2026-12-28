@@ -82,7 +82,7 @@ import com.nestgallery.viewer.ui.desktop.FaceGate
 import com.nestgallery.viewer.ui.desktop.RailItem
 import com.nestgallery.viewer.ui.desktop.SideRail
 import com.nestgallery.viewer.ui.desktop.WelcomeScreen
-import com.nestgallery.viewer.ui.desktop.chooseFolder
+import com.nestgallery.viewer.ui.desktop.MountsScreen
 import com.nestgallery.viewer.ui.face.FolderFaceScreen
 import com.nestgallery.viewer.ui.face.PersonDetailScreen
 import com.nestgallery.viewer.ui.files.FileOpsHost
@@ -193,9 +193,8 @@ fun main(args: Array<String>) {
                     modifier = Modifier.fillMaxSize().onPointerEvent(PointerEventType.Press) { if (it.button == PointerButton.Back) BackStack.back() }
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                        val folder by Mount.current.collectAsState()
-                        val f = folder
-                        if (f == null) WelcomeScreen() else key(f) { NestGalleryApp() }
+                        val mounted by Mount.folders.collectAsState()
+                        if (mounted.isEmpty()) WelcomeScreen() else NestGalleryApp()
                         ToastHost(Modifier.align(Alignment.BottomCenter))
                     }
                 }
@@ -246,8 +245,16 @@ private fun NestGalleryApp() {
     var openArchives by remember { mutableStateOf(uiPrefs.openArchives) }
     val full by FullScreen.on.collectAsState()
 
-    LaunchedEffect(Unit) {
+    val mounted by Mount.folders.collectAsState()
+    LaunchedEffect(mounted) {
         library.start()
+        // leave what belongs to a folder that was unmounted
+        if (pathStack.size > 1 && pathStack[1].file !in mounted) pathStack = listOf(storageRootEntry())
+        (screen as? Screen.Settings)?.let { s ->
+            if (s.returnTo !is Screen.Library && s.returnTo !is Screen.Browser) screen = Screen.Settings(if (galleryMode) Screen.Library else Screen.Browser)
+        }
+    }
+    LaunchedEffect(Unit) {
         val scanning = { faces.status.value.let { it !is ScanStatus.Idle && it !is ScanStatus.Completed } }
         FaceServer.busy = scanning
         combine(faces.status, nsfw.status) { _, n -> scanning() || n.activeFolder != null }.collectLatest { KeepAwake.set("scan", it, display = false) }
@@ -264,10 +271,10 @@ private fun NestGalleryApp() {
     fun openNsfw(root: DocEntry, files: List<DocEntry>, from: Screen) {
         GalleryCache.forgetScrolls(ScrollKeys.nsfw(root.file.absolutePath)); screen = Screen.FolderNsfw(root, files, from)
     }
-    /** Everything in the opened folder, once the library has been read. */
+    /** Everything in the mounted folders, once the library has been read. */
     fun withAllPhotos(open: (DocEntry, List<DocEntry>) -> Unit) {
         val photos = library.items.value?.filter { !it.entry.isVideo }?.map { it.entry }
-        if (photos == null) Toasts.show("Still reading the folder, one moment…", false)
+        if (photos == null) Toasts.show("Still reading the folders, one moment…", false)
         else open(storageRootEntry().copy(name = "All photos"), photos)
     }
 
@@ -340,7 +347,7 @@ private fun NestGalleryApp() {
                         RailItem.SETTINGS -> if (screen !is Screen.Settings) screen = Screen.Settings(screen)
                     }
                 },
-                onChangeFolder = { scope.launch { chooseFolder() } }
+                onFolders = { pathStack = listOf(storageRootEntry()); showExplorer() }
             )
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.background)) {
@@ -348,7 +355,12 @@ private fun NestGalleryApp() {
             CompositionLocalProvider(LocalAppMenu provides appMenu, LocalConfiguration provides config) {
                 Crossfade(screen, label = "screen") { s ->
                     when (s) {
-                        is Screen.Browser -> GalleryScreen(
+                        is Screen.Browser -> if (pathStack.size == 1) MountsScreen(
+                            library = library,
+                            onOpen = { dir -> pathStack = pathStack + DocEntry(dir, Mount.label(dir), true, 0L, false) },
+                            onExploreAll = { screen = Screen.Explore(storageRootEntry()) },
+                            onSearch = { screen = Screen.Search(storageRootEntry(), s) }
+                        ) else GalleryScreen(
                             pathStack = pathStack, hideHidden = hideHidden, showAllFiles = showAllFiles, openArchives = openArchives,
                             listMode = listMode, showNames = showNames,
                             onToggleViewMode = { toggleListMode() },

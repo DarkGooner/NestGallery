@@ -107,6 +107,7 @@ private val byNaturalName = Comparator<DocEntry> { a, b -> naturalCompare(a.name
  * folder inside one. A valid .rpa on disk comes back as a folder. Null if [dir] can't be listed.
  */
 private fun childrenOf(dir: File, withModified: Boolean): List<RpaFs.Node>? {
+    if (Platform.isMountsRoot(dir)) return Platform.mountedFolders().map { RpaFs.Node(it, Platform.mountLabel(it), true, 0L, 0L, false) }
     RpaFs.list(dir)?.let { return it }
     val files = dir.listFiles() ?: return null
     return files.filterNot { Platform.neverList(it) }.map { f ->
@@ -131,10 +132,11 @@ fun listFolderFast(
 ): List<DocEntry> {
     val children = childrenOf(dir, withModified = sort == SortBy.DATE) ?: return emptyList()
     val result = ArrayList<DocEntry>(children.size)
+    val top = Platform.isMountsRoot(dir)            // a mounted folder is listed whatever its name
 
     for (c in children) {
         val name = c.name
-        if (hideHidden && isHiddenName(name)) continue
+        if (hideHidden && !top && isHiddenName(name)) continue
         val media = !c.isDirectory && isMediaName(name)
         if (!c.isDirectory && !media && !showAll) continue
         result.add(DocEntry(c.file, name, c.isDirectory, if (c.isDirectory && !c.isArchive) 0L else c.size,
@@ -181,6 +183,8 @@ fun exploreMediaFlow(root: File, hideHidden: Boolean): Flow<List<DocEntry>> = fl
     val queue = ArrayDeque<File>()
     queue.add(root)
     val batch = ArrayList<DocEntry>(EXPLORE_BATCH_SIZE)
+    // one mounted folder can be inside another: read it once
+    val seen = if (Platform.isMountsRoot(root)) HashSet<File>() else null
 
     while (queue.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
@@ -191,10 +195,10 @@ fun exploreMediaFlow(root: File, hideHidden: Boolean): Flow<List<DocEntry>> = fl
         for (c in children) {
             currentCoroutineContext().ensureActive()
             val name = c.name
-            if (hideHidden && isHiddenName(name)) continue
+            if (hideHidden && isHiddenName(name) && !Platform.isMountsRoot(dir)) continue
 
             if (c.isDirectory) {
-                queue.addLast(c.file)
+                if (seen == null || seen.add(c.file)) queue.addLast(c.file)
             } else if (isMediaName(name)) {
                 batch.add(DocEntry(c.file, name, false, c.size, isVideoName(name)))
                 if (batch.size >= EXPLORE_BATCH_SIZE) {
@@ -211,6 +215,10 @@ fun exploreMediaFlow(root: File, hideHidden: Boolean): Flow<List<DocEntry>> = fl
 /** [file]'s path relative to [root], not including the filename itself. */
 fun relativeDirOf(file: File, root: File): String {
     val parent = file.parentFile ?: return ""
+    if (Platform.isMountsRoot(root)) {
+        val top = Platform.mountedFolders().filter { parent.toPath().startsWith(it.toPath()) }.minByOrNull { it.path.length } ?: return parent.path
+        return (Platform.mountLabel(top) + File.separator + parent.path.removePrefix(top.path).trim(File.separatorChar)).trimEnd(File.separatorChar)
+    }
     val rel = parent.path.removePrefix(root.path).trim(File.separatorChar)
     return rel
 }

@@ -30,7 +30,17 @@ object Platform {
     const val desktop = true
     val columnSteps = listOf(3, 4, 5, 6, 8, 10, 12, 16)
     const val defaultColumns = 8
-    val rootLabel: String get() = Mount.label()
+    val rootLabel: String get() = "All folders"
+
+    /** The top level: not a real folder, it lists what is mounted. */
+    fun isMountsRoot(dir: File) = dir.path == Mount.TOP.path
+    fun mountedFolders(): List<File> = Mount.folders.value
+    fun isMounted(dir: File) = dir in Mount.folders.value
+    fun mountLabel(dir: File): String = Mount.label(dir)
+    fun unmount(dir: File) = com.nestgallery.viewer.ui.desktop.unmountFolder(dir)
+    fun scopeRoots(folderPath: String): List<String> =
+        if (folderPath == Mount.TOP.path) Mount.folders.value.map { it.path } else listOf(folderPath)
+    internal fun libraryScope(): PathScope? = PathScope(Mount.folders.value.map { it.path })
     const val illegalNameChars = "\\/:*?\"<>|"
 
     suspend fun startFaceServer(): String = FaceServer.start()

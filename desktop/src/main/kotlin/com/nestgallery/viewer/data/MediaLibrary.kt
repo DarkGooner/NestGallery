@@ -47,8 +47,8 @@ class Album(val id: String, val name: String, val items: List<MediaItem>) {
 }
 
 /**
- * The gallery view's photos and videos: everything under the opened folder (what MediaStore is on the phone). The
- * folder is walked at start and whenever Windows reports a change in it. EXIF dates and video lengths are read once in
+ * The gallery view's photos and videos: everything under the mounted folders (what MediaStore is on the phone). They
+ * are walked at start and whenever Windows reports a change in one. EXIF dates and video lengths are read once in
  * the background and kept in a small database. Folders holding a `.nomedia` file and hidden ones are left out, as on
  * the phone; the file explorer still lists them.
  */
@@ -58,31 +58,33 @@ class MediaLibrary private constructor(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loadJob: Job? = null
-    private var root: File? = null
-    private var watch: Job? = null
+    private var roots: List<File> = emptyList()
+    private val watches = HashMap<File, Job>()
     private val ids = ConcurrentHashMap<String, Long>()
     private val nextId = AtomicLong(1)
     private val index by lazy { Index(context) }
 
+    /** Reads the mounted folders; called again whenever they change. */
+    @Synchronized
     fun start() {
-        val now = Mount.root ?: return
-        synchronized(this) {
-            if (now == root) return
-            root = now
-            _items.value = null
-            watch?.cancel()
-            watch = scope.launch { follow(now) }
-            reload()
-        }
+        val now = Mount.folders.value
+        if (now == roots) return
+        (roots - now.toSet()).forEach { watches.remove(it)?.cancel() }
+        for (dir in now - roots.toSet()) watches[dir] = scope.launch { follow(dir) }
+        roots = now
+        // an unmounted folder's photos go at once, a new one's appear when it has been read
+        val left = now.map { it.path.trimEnd(File.separatorChar) + File.separatorChar }
+        _items.value = _items.value?.filter { i -> left.any { i.entry.file.path.startsWith(it) } }
+        reload()
     }
 
     @Synchronized
     fun reload(debounceMs: Long = 0) {
-        val dir = root ?: return
+        val dirs = roots
         loadJob?.cancel()
         loadJob = scope.launch {
             if (debounceMs > 0) delay(debounceMs)
-            val files = walk(dir)
+            val files = walk(dirs)
             _items.value = build(files)
             if (readDetails(files)) _items.value = build(files)
         }
@@ -93,23 +95,25 @@ class MediaLibrary private constructor(private val context: Context) {
     suspend fun refresh(): RefreshResult = withContext(Dispatchers.IO) {
         val before = _items.value.orEmpty().mapTo(HashSet()) { it.id }
         GalleryCache.clearAll()
-        val now = root?.let { build(walk(it)) }.orEmpty()
+        val now = build(walk(roots))
         _items.value = now
         reload()                                                     // dates and lengths of what is new
         val after = now.mapTo(HashSet()) { it.id }
         RefreshResult(after.count { it !in before }, before.count { it !in after }, now.size)
     }
 
-    private suspend fun walk(dir: File): List<DocEntry> {
+    /** One mounted folder can be inside another: every folder is read once. */
+    private suspend fun walk(dirs: List<File>): List<DocEntry> {
         val out = ArrayList<DocEntry>()
-        val queue = ArrayDeque(listOf(dir))
+        val seen = HashSet(dirs)
+        val queue = ArrayDeque(dirs)
         while (queue.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val d = queue.removeFirst()
             if (File(d, ".nomedia").exists()) continue
             for (e in listFolderFast(d, hideHidden = true, sort = SortBy.DATE)) {
                 if (e.isArchive) continue
-                if (e.isDirectory) { if (!isHiddenOnWindows(e.file)) queue.addLast(e.file) } else out += e
+                if (e.isDirectory) { if (!isHiddenOnWindows(e.file) && seen.add(e.file)) queue.addLast(e.file) } else out += e
             }
         }
         return out
@@ -159,25 +163,37 @@ class MediaLibrary private constructor(private val context: Context) {
             ?.getDateOriginal(TimeZone.getDefault())?.time ?: 0L
     }.getOrDefault(0L)
 
-    /** Windows reports changes in the whole tree through one handle on the folder. */
+    /** Follows one mounted folder for as long as it is mounted, also when its drive goes away and comes back. */
     private suspend fun follow(dir: File) {
         if (!isWindows) return
-        try {
-            FileSystems.getDefault().newWatchService().use { ws ->
-                val kinds = arrayOf<WatchEvent.Kind<*>>(StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE, StandardWatchEventKinds.ENTRY_MODIFY)
-                dir.toPath().register(ws, kinds, com.sun.nio.file.ExtendedWatchEventModifier.FILE_TREE)
-                while (currentCoroutineContext().isActive) {
-                    val key = ws.poll()
-                    if (key == null) { delay(1000); continue }
-                    val ours = key.pollEvents().all { e ->
-                        val p = e.context() as? java.nio.file.Path ?: return@all false       // overflow: look again
-                        dir.toPath().resolve(p).startsWith(com.nestgallery.viewer.platform.AppDirs.home.toPath())
-                    }
-                    if (!key.reset()) break
-                    if (!ours) reload(debounceMs = 1500)
+        while (true) {
+            while (!dir.isDirectory) delay(3000)
+            try { watch(dir) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { println("Not watching ${dir.path}: $e"); if (dir.isDirectory) return }
+            delay(3000)
+            reload()
+            while (!dir.isDirectory) delay(3000)
+            reload()
+        }
+    }
+
+    /** Windows reports changes in the whole tree through one handle on the folder. Returns when the folder is gone. */
+    private suspend fun watch(dir: File) {
+        FileSystems.getDefault().newWatchService().use { ws ->
+            val kinds = arrayOf<WatchEvent.Kind<*>>(StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE, StandardWatchEventKinds.ENTRY_MODIFY)
+            dir.toPath().register(ws, kinds, com.sun.nio.file.ExtendedWatchEventModifier.FILE_TREE)
+            while (currentCoroutineContext().isActive) {
+                val key = ws.poll()
+                if (key == null) { delay(1000); continue }
+                val ours = key.pollEvents().all { e ->
+                    val p = e.context() as? java.nio.file.Path ?: return@all false       // overflow: look again
+                    dir.toPath().resolve(p).startsWith(com.nestgallery.viewer.platform.AppDirs.home.toPath())
                 }
+                if (!key.reset()) return
+                if (!ours) reload(debounceMs = 1500)
             }
-        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; println("Not watching ${dir.path}: $e") }
+        }
     }
 
     suspend fun delete(items: Collection<MediaItem>): Int = withContext(Dispatchers.IO) {

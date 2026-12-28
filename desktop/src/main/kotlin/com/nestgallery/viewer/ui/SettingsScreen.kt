@@ -57,6 +57,7 @@ import com.nestgallery.viewer.platform.Mount
 import com.nestgallery.viewer.platform.Pictures
 import com.nestgallery.viewer.ui.desktop.InstallPanel
 import com.nestgallery.viewer.ui.desktop.chooseFolder
+import com.nestgallery.viewer.ui.desktop.unmountFolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,10 +86,14 @@ fun SettingsScreen(onBack: () -> Unit) {
         Row(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Section("Opened folder") {
-                    Text(Mount.root?.path.orEmpty(), style = MaterialTheme.typography.titleSmall)
-                    Note("NestGallery lists, scans and changes only this folder and its subfolders.")
-                    OutlinedButton(onClick = { scope.launch { chooseFolder() } }) { Text("Change folder…") }
+                Section("Mounted folders") {
+                    val mounted by Mount.folders.collectAsState()
+                    for (dir in mounted) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(dir.path, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = { unmountFolder(dir) }) { Text("Unmount") }
+                    }
+                    Note("NestGallery lists, scans and changes only these folders and their subfolders. Results of earlier scans are used only while their folder is mounted.")
+                    OutlinedButton(onClick = { scope.launch { chooseFolder() } }) { Text("Mount folder…") }
                 }
                 FaceSection { data = DataScreen.FACES }
                 Section("NSFW scan") {

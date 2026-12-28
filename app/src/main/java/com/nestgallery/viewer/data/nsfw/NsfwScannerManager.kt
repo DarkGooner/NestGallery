@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.nsfw
 
+import com.nestgallery.viewer.data.PathScope
 import com.nestgallery.viewer.data.Platform
 import android.content.Context
 import android.content.Intent
@@ -410,8 +411,8 @@ class NsfwScannerManager private constructor(private val appContext: Context) {
         if (isScanning()) return
         ensureLoaded()
         withContext(Dispatchers.IO) { database.clearFolder(_model.value.id, folderPath) }
-        val root = folderPath.trimEnd(File.separatorChar, '/')
-        results.keys.removeIf { it == root || it.startsWith(root + File.separator) }
+        val inFolder = PathScope.of(folderPath)
+        results.keys.removeIf { it in inFolder }
         _revision.value++
     }
 
@@ -419,6 +420,16 @@ class NsfwScannerManager private constructor(private val appContext: Context) {
     fun storageBytes(): Long {
         val db = appContext.getDatabasePath(NsfwDatabase.DB_NAME)
         return listOf(db, File(db.path + "-wal"), File(db.path + "-shm")).sumOf { it.length() }
+    }
+
+    /** Windows: forgets the results of folders that are not mounted. Refused (false) while a scan runs. */
+    suspend fun deleteUnmountedData(): Boolean = withContext(Dispatchers.IO) {
+        val inUse = Platform.libraryScope() ?: return@withContext false
+        if (isScanning()) return@withContext false
+        for (f in database.scannedFolders()) if (f.path !in inUse) for (p in database.deleteFolder(f.path)) results.remove(p)
+        database.vacuum()
+        _revision.value++
+        true
     }
 
     /** Forgets every model's results for the photos directly in [folderPath]. Refused (false) while a scan runs. */

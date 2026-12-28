@@ -9,6 +9,6 @@ object Build {
 }
 
 /** "Shared storage" is the folder the user opened. */
-object Environment { fun getExternalStorageDirectory(): File = Mount.root ?: File(System.getProperty("user.home")) }
+object Environment { fun getExternalStorageDirectory(): File = Mount.TOP }
 
 object SystemClock { fun uptimeMillis() = System.nanoTime() / 1_000_000; fun elapsedRealtime() = uptimeMillis() }

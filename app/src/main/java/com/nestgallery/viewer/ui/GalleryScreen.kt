@@ -92,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import com.nestgallery.viewer.data.FileOps
+import com.nestgallery.viewer.data.Platform
 import com.nestgallery.viewer.data.SortBy
 import com.nestgallery.viewer.data.UiPrefs
 import com.nestgallery.viewer.ui.files.DeleteDialog
@@ -106,6 +107,7 @@ import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Eject
 import com.nestgallery.viewer.data.rpa.RpaFs
 import com.nestgallery.viewer.ui.files.openExternally
 
@@ -361,7 +363,7 @@ fun GalleryScreen(
             onPathClick = onBreadcrumbClick,
             headerActions = {
                 IconButton(onClick = onGoHome, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Default.Home, contentDescription = "Go to storage root")
+                    Icon(Icons.Default.Home, contentDescription = "Go to ${Platform.rootLabel}")
                 }
             },
             menu = buildList {
@@ -370,7 +372,9 @@ fun GalleryScreen(
                 if (clip != null && !inArchive) add(MenuAction("Paste here", Icons.Default.ContentPaste) { ops.paste(current.file) })
                 add(MenuAction("Sort by: ${sortBy.label.lowercase()}", Icons.AutoMirrored.Filled.Sort) { sortDialog = true })
                 add(MenuAction("Folder properties", Icons.Default.Info) { folderInfo = true })
-                if (!isRoot && (!inArchive || archiveRoot)) {
+                val mounted = Platform.isMounted(current.file)
+                if (mounted) add(MenuAction("Unmount this folder", Icons.Default.Eject) { Platform.unmount(current.file) })
+                if (!isRoot && !mounted && (!inArchive || archiveRoot)) {
                     val what = if (archiveRoot) "archive" else "folder"
                     add(MenuAction("Rename this $what", Icons.Default.DriveFileRenameOutline) { renameFolder = true })
                     add(MenuAction("Delete this $what", Icons.Default.Delete) { deleteFolder = true })

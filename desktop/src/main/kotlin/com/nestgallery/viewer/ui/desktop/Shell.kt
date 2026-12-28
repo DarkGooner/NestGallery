@@ -69,28 +69,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Asks for the folder to work on; the app then sees nothing outside it. */
-suspend fun chooseFolder() {
-    val dir = withContext(Dispatchers.IO) { FileChoosers.pickFolder("Choose the folder NestGallery opens", Mount.root) } ?: return
-    openFolder(dir)
-}
-
-fun openFolder(dir: File) {
-    if (dir == Mount.root) return
-    val c = android.content.Context.app
-    FaceScannerManager.getInstance(c).let { if (it.isScanning()) it.stopScan() }
-    NsfwScannerManager.getInstance(c).let { if (it.isScanning()) it.stopScan() }
-    GalleryCache.clearAll()
-    Mount.open(dir)
-}
-
 enum class RailItem(val label: String, val icon: ImageVector) {
     ALBUMS("Albums", Icons.Default.Collections), PHOTOS("Photos", Icons.Default.Photo), FOLDERS("Folders", Icons.Default.Folder),
     PEOPLE("People", Icons.Default.Face), NSFW("NSFW", Icons.Default.Shield), SETTINGS("Settings", Icons.Default.Settings)
 }
 
 @Composable
-fun SideRail(selected: RailItem, showNsfw: Boolean, onSelect: (RailItem) -> Unit, onChangeFolder: () -> Unit) {
+fun SideRail(selected: RailItem, showNsfw: Boolean, onSelect: (RailItem) -> Unit, onFolders: () -> Unit) {
     Column(
         Modifier.width(196.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp, vertical = 14.dp)
     ) {
@@ -102,11 +87,12 @@ fun SideRail(selected: RailItem, showNsfw: Boolean, onSelect: (RailItem) -> Unit
         Spacer(Modifier.weight(1f))
         Column(
             Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable(onClick = onChangeFolder).padding(12.dp)
+                .clickable(onClick = onFolders).padding(12.dp)
         ) {
-            Text("Opened folder", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(Mount.label(), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("Change…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            val mounted by Mount.folders.collectAsState()
+            Text(if (mounted.size == 1) "Mounted folder" else "${mounted.size} mounted folders", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(mounted.joinToString(", ") { Mount.label(it) }, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("Manage…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
         RailRow(RailItem.SETTINGS, selected == RailItem.SETTINGS) { onSelect(RailItem.SETTINGS) }
     }
@@ -126,7 +112,7 @@ private fun RailRow(item: RailItem, on: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** First start (or the remembered folder is gone). */
+/** First start, or everything was unmounted. */
 @Composable
 fun WelcomeScreen() {
     val scope = rememberCoroutineScope()
@@ -137,26 +123,20 @@ fun WelcomeScreen() {
             Text("Choose a folder to open", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             Text(
-                "NestGallery works only inside the folder you pick, including its subfolders. Nothing else on this PC is read or scanned. " +
-                    "You can change it at any time.",
+                "NestGallery works only inside the folders you mount, including their subfolders. Nothing else on this PC is read or scanned. " +
+                    "You can mount more folders, or unmount them, on the Folders page.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Mount.missing?.let {
-                Spacer(Modifier.height(10.dp))
-                Text("The last folder isn't available: $it", color = MaterialTheme.colorScheme.error)
-            }
             Spacer(Modifier.height(24.dp))
             Button(onClick = { scope.launch { chooseFolder() } }) {
                 Icon(Icons.Default.FolderOpen, null, Modifier.size(20.dp)); Spacer(Modifier.width(10.dp)); Text("Choose folder…")
             }
         }
-        val recent = remember { Mount.recent().filter { it.isDirectory } }
+        val revision by Mount.recentRevision.collectAsState()
+        val recent = remember(revision) { Mount.recent() }
         if (recent.isNotEmpty()) Column(Modifier.padding(start = 64.dp).widthIn(max = 380.dp)) {
-            Text("Recent", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            for (f in recent) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { openFolder(f) }.padding(10.dp)) {
-                Text(Mount.label(f), style = MaterialTheme.typography.titleSmall)
-                Text(f.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            Text("Recently unmounted", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            for (f in recent) androidx.compose.runtime.key(f) { RecentRow(f) }
         }
     }
 }

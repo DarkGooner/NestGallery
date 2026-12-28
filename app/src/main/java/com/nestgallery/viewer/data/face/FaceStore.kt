@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.face
 
+import com.nestgallery.viewer.data.PathScope
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -118,7 +119,7 @@ class Neighbors(val rows: IntArray, val sims: FloatArray, val count: Int)
  */
 class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
     private val lock = ReentrantReadWriteLock()
-    private val matrix = Int8Matrix(dim)
+    private var matrix = Int8Matrix(dim)
 
     private var faceIds = LongArray(1024)
     private var fileIdx = IntArray(1024)
@@ -161,6 +162,13 @@ class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
     fun clear() = lock.write {
         for (r in 0 until matrix.rows) if (alive[r]) { alive[r] = false; matrix.clearRow(r) }
         for (rows in fileRows) rows.clear()
+    }
+
+    /** Empties the index so it can be filled anew (other than [clear], old row numbers become invalid). */
+    fun reset() = lock.write {
+        matrix = Int8Matrix(dim)
+        java.util.Arrays.fill(alive, false)
+        paths.clear(); pathIndex.clear(); fileRows.clear()
     }
 
     /** Moved / renamed files: every path [rename] maps to a new one takes it (the faces themselves are unchanged). */
@@ -287,6 +295,12 @@ class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
         out
     }
 
+    /** True if any stored face is inside [folderPath]. */
+    fun hasFacesIn(folderPath: String): Boolean = lock.read {
+        val inScope = scopeMask(folderPath)!!
+        (0 until matrix.rows).any { alive[it] && inScope[fileIdx[it]] }
+    }
+
     /** Person id -> (sum of member embeddings, member count), for "which person is this face?" lookups. */
     fun personSums(): Map<Long, Pair<FloatArray, Int>> = lock.read {
         val out = HashMap<Long, Pair<FloatArray, Int>>()
@@ -304,9 +318,8 @@ class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
 
     private fun scopeMask(folderPath: String?): BooleanArray? {
         if (folderPath == null) return null
-        val root = folderPath.trimEnd(File.separatorChar, '/')
-        val prefix = root + File.separatorChar
-        return BooleanArray(paths.size) { i -> paths[i] == root || paths[i].startsWith(prefix) }
+        val scope = PathScope.of(folderPath)
+        return BooleanArray(paths.size) { i -> paths[i] in scope }
     }
 }
 

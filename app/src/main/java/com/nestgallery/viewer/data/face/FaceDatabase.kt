@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data.face
 
+import com.nestgallery.viewer.data.PathScope
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -127,10 +128,10 @@ class FaceDatabase private constructor(context: Context) :
 
     /** path -> (lastModified, size) for every indexed file under [folderPath]; one query instead of one per photo. */
     fun loadIndexedFiles(folderPath: String): HashMap<String, Pair<Long, Long>> {
-        val (eq, lo, hi) = range(folderPath)
+        val scope = PathScope.of(folderPath)
         val out = HashMap<String, Pair<Long, Long>>()
         readableDatabase.rawQuery(
-            "SELECT path, last_modified, size FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)", arrayOf(eq, lo, hi)
+            "SELECT path, last_modified, size FROM indexed_files WHERE ${scope.where("path")}", scope.args
         ).use { while (it.moveToNext()) out[it.getString(0)] = Pair(it.getLong(1), it.getLong(2)) }
         return out
     }
@@ -178,9 +179,10 @@ class FaceDatabase private constructor(context: Context) :
         return ids
     }
 
-    /** Streams every stored face (used once to build the in-memory index). */
-    fun forEachFace(block: (StoredFace) -> Unit) {
-        readableDatabase.rawQuery("SELECT id, file_path, person_id, quality, embedding FROM faces", null).use {
+    /** Streams every stored face, or those inside [scope] (used to build the in-memory index). */
+    internal fun forEachFace(scope: PathScope?, block: (StoredFace) -> Unit) {
+        val where = if (scope == null) "" else " WHERE ${scope.where("file_path")}"
+        readableDatabase.rawQuery("SELECT id, file_path, person_id, quality, embedding FROM faces$where", scope?.args).use {
             while (it.moveToNext()) block(StoredFace(it.getLong(0), it.getString(1), it.getLong(2), it.getFloat(3), decodeEmbedding(it.getBlob(4))))
         }
     }
@@ -232,15 +234,20 @@ class FaceDatabase private constructor(context: Context) :
 
     /**
      * Un-groups every person the user has not named - including merges and corrections on unnamed people - so the
-     * next clustering run rebuilds them from scratch ("Regroup people").
+     * next clustering run rebuilds them from scratch ("Regroup people"). With [scope], only faces inside it.
      */
-    fun unassignUnnamedPeople() {
+    internal fun unassignUnnamedPeople(scope: PathScope? = null) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL("UPDATE faces SET person_id = 0 WHERE person_id > 0 AND person_id NOT IN (SELECT id FROM people WHERE named = 1)")
-            db.execSQL("DELETE FROM face_rejections WHERE person_id NOT IN (SELECT id FROM people WHERE named = 1)")
-            db.execSQL("DELETE FROM people WHERE named = 0")
+            val where = if (scope == null) "" else " AND ${scope.where("file_path")}"
+            // people that also have faces outside the scope stay, without the user's corrections
+            if (scope != null) db.execSQL("UPDATE people SET locked = 0 WHERE named = 0 AND id IN (SELECT person_id FROM faces WHERE person_id > 0$where)", scope.args)
+            db.execSQL("UPDATE faces SET person_id = 0 WHERE person_id > 0 AND person_id NOT IN (SELECT id FROM people WHERE named = 1)$where",
+                scope?.args ?: emptyArray<String>())
+            if (scope == null) db.execSQL("DELETE FROM people WHERE named = 0")
+            else db.execSQL("DELETE FROM people WHERE named = 0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id > 0)")
+            db.execSQL("DELETE FROM face_rejections WHERE person_id NOT IN (SELECT id FROM people)")
             dropDanglingPairs(db)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -418,16 +425,16 @@ class FaceDatabase private constructor(context: Context) :
 
     /** People with at least [MIN_FACES_TO_SHOW] faces inside the folder tree (one-off strangers stay hidden). */
     fun getPeopleInFolder(folderPath: String): List<PersonEntity> {
-        val (eq, lo, hi) = range(folderPath)
+        val scope = PathScope.of(folderPath)
         val sql = """
             SELECT p.id, p.name, p.cover_face_id, COUNT(f.id) AS n, fc.thumbnail_path
             FROM faces f JOIN people p ON p.id = f.person_id
             LEFT JOIN faces fc ON fc.id = p.cover_face_id
-            WHERE f.person_id > 0 AND (f.file_path = ? OR (f.file_path >= ? AND f.file_path < ?))
+            WHERE f.person_id > 0 AND ${scope.where("f.file_path")}
             GROUP BY p.id HAVING n >= $MIN_FACES_TO_SHOW
             ORDER BY n DESC, p.id ASC"""
         val out = ArrayList<PersonEntity>()
-        readableDatabase.rawQuery(sql, arrayOf(eq, lo, hi)).use {
+        readableDatabase.rawQuery(sql, scope.args).use {
             while (it.moveToNext()) out.add(PersonEntity(it.getLong(0), it.getString(1), it.getLong(2), it.getInt(3), it.getString(4)))
         }
         return out
@@ -442,10 +449,10 @@ class FaceDatabase private constructor(context: Context) :
     fun getImagePathsForPerson(personId: Long, folderPath: String? = null): List<String> {
         val out = ArrayList<String>()
         if (folderPath != null) {
-            val (eq, lo, hi) = range(folderPath)
+            val scope = PathScope.of(folderPath)
             readableDatabase.rawQuery(
-                "SELECT DISTINCT file_path FROM faces WHERE person_id = ? AND (file_path = ? OR (file_path >= ? AND file_path < ?)) ORDER BY file_path",
-                arrayOf(personId.toString(), eq, lo, hi)
+                "SELECT DISTINCT file_path FROM faces WHERE person_id = ? AND ${scope.where("file_path")} ORDER BY file_path",
+                arrayOf(personId.toString(), *scope.args)
             ).use { while (it.moveToNext()) out.add(it.getString(0)) }
         } else {
             readableDatabase.rawQuery("SELECT DISTINCT file_path FROM faces WHERE person_id = ? ORDER BY file_path", arrayOf(personId.toString()))
@@ -475,12 +482,12 @@ class FaceDatabase private constructor(context: Context) :
     }
 
     fun getFolderStats(folderPath: String): FaceDbStats {
-        val (eq, lo, hi) = range(folderPath)
-        fun count(sql: String): Int = readableDatabase.rawQuery(sql, arrayOf(eq, lo, hi)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val scope = PathScope.of(folderPath)
+        fun count(sql: String): Int = readableDatabase.rawQuery(sql, scope.args).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         return FaceDbStats(
-            count("SELECT COUNT(*) FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)"),
-            count("SELECT COUNT(*) FROM faces WHERE file_path = ? OR (file_path >= ? AND file_path < ?)"),
-            count("SELECT COUNT(DISTINCT person_id) FROM faces WHERE person_id > 0 AND (file_path = ? OR (file_path >= ? AND file_path < ?))")
+            count("SELECT COUNT(*) FROM indexed_files WHERE ${scope.where("path")}"),
+            count("SELECT COUNT(*) FROM faces WHERE ${scope.where("file_path")}"),
+            count("SELECT COUNT(DISTINCT person_id) FROM faces WHERE person_id > 0 AND ${scope.where("file_path")}")
         )
     }
 
@@ -561,9 +568,7 @@ class FaceDatabase private constructor(context: Context) :
     }
 
     /**
-     * Index-friendly "everything under this folder": path == folder OR folder/ <= path < folder0
-     * ('0' is the character right after '/'). Unlike LIKE it is case-exact, can use the b-tree index, and
-     * doesn't treat '_' or '%' in folder names as wildcards.
+     * One real folder, and the half-open range of paths strictly inside it (see [PathScope]).
      */
     private fun range(folderPath: String): Triple<String, String, String> {
         val root = folderPath.trimEnd(File.separatorChar, '/')

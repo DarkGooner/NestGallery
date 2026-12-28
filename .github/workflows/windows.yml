@@ -126,6 +126,15 @@ jobs:
           Shot 6-first
           Keys "{RIGHT}"
           Shot 7-second
+          Keys "{ESC}"
+          Click 90 207            # Folders
+          Shot 8-folders
+          Click 775 63            # Mount folder...
+          Keys "$pwd\desktop\packaging\testmedia\Videos"
+          Keys "{ENTER}"
+          Shot 9-dialog
+          Click 454 473
+          Shot 10-two-mounted
           Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
