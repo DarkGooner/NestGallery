@@ -72,6 +72,19 @@ object RpaArchive {
         }
     }
 
+    /** [member]'s data in memory. */
+    fun read(archive: File, member: RpaMember): ByteArray = RandomAccessFile(archive, "r").use { raf ->
+        val body = member.length - member.prefix.size
+        if (body < 0 || member.offset < 0 || member.offset + body > raf.length() || member.length > MAX_IN_MEMORY)
+            throw Invalid("Member ${member.path} out of range")
+        val out = member.prefix.copyOf(member.length.toInt())
+        raf.seek(member.offset)
+        raf.readFully(out, member.prefix.size, body.toInt())
+        out
+    }
+
+    private const val MAX_IN_MEMORY = 64L shl 20
+
     /** (index offset, key) from the first line, or null if it isn't an RPA-2.0 / 3.0 / 3.2 header. */
     private fun headerOf(raf: RandomAccessFile): Pair<Long, Long>? {
         raf.seek(0)

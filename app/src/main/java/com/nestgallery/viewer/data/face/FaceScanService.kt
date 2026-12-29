@@ -86,7 +86,8 @@ class FaceScanService : Service() {
     private fun finish(done: ScanStatus.Completed?) {
         if (done != null) {
             val n = NumberFormat.getInstance()
-            postFinalNotification("Face scan complete", "${n.format(done.totalScanned)} photos scanned · ${n.format(done.facesFound)} faces found")
+            postFinalNotification("Face scan complete", "${n.format(done.totalScanned)} photos scanned · ${n.format(done.facesFound)} faces found" +
+                if (done.recognised > 0) " · ${n.format(done.recognised)} recognised from earlier scans" else "")
         }
         shutDown()
     }

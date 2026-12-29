@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,7 +60,11 @@ import java.io.File
 class ScanDataFolder(val path: String, val detail: String, val deleteText: String)
 
 /** What a scan has stored, as shown at the top of [ScanDataScreen]. */
-class ScanDataSnapshot(val summary: String, val storage: String, val isEmpty: Boolean, val folders: List<ScanDataFolder>)
+class ScanDataSnapshot(
+    val summary: String, val storage: String, val isEmpty: Boolean, val folders: List<ScanDataFolder>,
+    /** What is kept for deleted photos ("120 photos · 80 faces"); null if nothing. */
+    val remembered: String? = null
+)
 
 /** Settings > Face scan data. Deleting goes through [FaceScannerManager] so SQLite and the in-memory index stay in step. */
 @Composable
@@ -78,12 +83,14 @@ fun FaceDataScreen(onBack: () -> Unit) {
         load = {
             val t = faces.database.totalStats()
             val (db, thumbs) = faces.storageBytes()
+            val (oldPhotos, oldFaces) = faces.database.rememberedStats()
             ScanDataSnapshot(
                 summary = if (t.totalPhotosIndexed == 0 && t.totalPeople == 0) "Nothing stored"
                     else "${plural(t.totalPhotosIndexed, "photo")} · ${plural(t.totalFacesFound, "face")} · " +
                         plural(t.totalPeople, "person", "people"),
                 storage = "Database ${Formatter.formatShortFileSize(context, db)} · thumbnails ${Formatter.formatShortFileSize(context, thumbs)}",
-                isEmpty = t.totalPhotosIndexed == 0 && t.totalPeople == 0,
+                isEmpty = t.totalPhotosIndexed == 0 && t.totalPeople == 0 && oldPhotos == 0,
+                remembered = if (oldPhotos == 0) null else "${plural(oldPhotos, "photo")} · ${plural(oldFaces, "face")}",
                 folders = faces.database.scannedFolders().map {
                     ScanDataFolder(it.path, "${plural(it.photos, "photo")} · ${plural(it.faces, "face")}",
                         "Forget the ${plural(it.faces, "face")} found in ${plural(it.photos, "photo")} of \"${folderName(it.path)}\"?")
@@ -91,6 +98,7 @@ fun FaceDataScreen(onBack: () -> Unit) {
             )
         },
         deleteFolder = { faces.deleteFolderData(it) },
+        deleteRemembered = { faces.forgetDeletedPhotos() },
         deleteAll = { faces.deleteAllData() },
         onBack = onBack
     )
@@ -147,6 +155,7 @@ private fun ScanDataScreen(
     deleteAllText: String,
     load: () -> ScanDataSnapshot,
     deleteFolder: suspend (String) -> Boolean,
+    deleteRemembered: suspend () -> Boolean = { true },
     deleteAll: suspend () -> Boolean,
     onBack: () -> Unit
 ) {
@@ -155,6 +164,7 @@ private fun ScanDataScreen(
     var reload by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var confirmFolder by remember { mutableStateOf<ScanDataFolder?>(null) }
+    var confirmRemembered by remember { mutableStateOf(false) }
     var confirmAll by remember { mutableStateOf(false) }
     BackHandler { onBack() }
 
@@ -216,6 +226,21 @@ private fun ScanDataScreen(
                     }
                 }
             }
+            d.remembered?.let { what ->
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text("Deleted photos", style = MaterialTheme.typography.titleSmall)
+                            Text("$what, remembered. If a photo comes back (a game downloaded again, a new version), it is recognised and not scanned again.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { confirmRemembered = true }, enabled = !scanning && !busy) {
+                            Icon(Icons.Default.Delete, contentDescription = "Forget deleted photos")
+                        }
+                    }
+                }
+            }
             if (d.folders.isEmpty()) item {
                 Text(
                     "Nothing scanned yet.",
@@ -252,6 +277,17 @@ private fun ScanDataScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmFolder = null }) { Text("Cancel") } }
+        )
+    }
+    if (confirmRemembered) {
+        AlertDialog(
+            onDismissRequest = { confirmRemembered = false },
+            title = { Text("Forget deleted photos?") },
+            text = { Text("If one of these photos comes back, it is scanned like a new one.") },
+            confirmButton = {
+                TextButton(onClick = { confirmRemembered = false; run { deleteRemembered() } }) { Text("Forget", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemembered = false }) { Text("Cancel") } }
         )
     }
     if (confirmAll) {

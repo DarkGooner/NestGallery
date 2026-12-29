@@ -40,7 +40,11 @@ object FaceImageLoader {
 
     /** For photos picked through the system picker (query image of "find by face"). */
     fun decodeUri(context: Context, uri: Uri): Bitmap? = try {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { decodeBytes(it) }
+    } catch (e: OutOfMemoryError) { null } catch (e: Exception) { null }
+
+    /** A photo already in memory (read from a Ren'Py archive), decoded like [decodeFile] does. */
+    fun decodeBytes(bytes: ByteArray): Bitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight) }

@@ -25,12 +25,16 @@ import java.nio.ByteOrder
 class RemoteFaceAnalyzer(endpoint: String) {
     private val base = normalizeEndpoint(endpoint)
 
-    /** What to send for [file]: its own bytes, or a re-encoded smaller copy; null = not decodable. CPU work. */
-    fun prepare(file: File): ByteArray? {
+    /**
+     * What to send for [file]: its own bytes, or a re-encoded smaller copy; null = not decodable. CPU work.
+     * [bytes]: the photo's data if it isn't an ordinary file (inside a Ren'Py archive).
+     */
+    fun prepare(file: File, bytes: ByteArray? = null): ByteArray? {
         val ext = file.extension.lowercase()
+        if (bytes != null && ext in RAW_TYPES && bytes.size in 1..RAW_MAX_BYTES) return bytes
         val len = file.length()
-        if (ext in RAW_TYPES && len in 1..RAW_MAX_BYTES) return try { file.readBytes() } catch (e: IOException) { null }
-        val bmp = FaceImageLoader.decodeFile(file) ?: return null
+        if (bytes == null && ext in RAW_TYPES && len in 1..RAW_MAX_BYTES) return try { file.readBytes() } catch (e: IOException) { null }
+        val bmp = (if (bytes != null) FaceImageLoader.decodeBytes(bytes) else FaceImageLoader.decodeFile(file)) ?: return null
         return try {
             ByteArrayOutputStream(256 shl 10).also { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
         } finally { bmp.recycle() }

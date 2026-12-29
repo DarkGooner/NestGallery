@@ -26,8 +26,15 @@ and people grouping. `project.md` is the file-by-file architecture guide; read i
 
 decode -> SCRFD-500M detect (5 landmarks) -> similarity-align to 112x112 -> AdaFace IR-101 WebFace12M int8
 (`adaface_ir101_int8.onnx`, percentile-calibrated Conv/Gemm-only QDQ; class still named `ArcFaceEmbedder`)
--> int8 `FaceStore` + SQLite (`FaceDatabase`, schema v5) -> `PeopleClusterer`.
+-> int8 `FaceStore` + SQLite (`FaceDatabase`, schema v6) -> `PeopleClusterer`.
 
+- **Photos are recognised by content (2026-12-29, branch NVIDIA):** `ContentId` = SHA-256 of all bytes, in `indexed_files.content`
+  (NULL = scanned before v6, learned once by the next scan; "" = scan failed, never reused). A scan hashes only photos whose size is
+  already known, others while scanning them; known ones take over faces, people and corrections (`FaceDatabase.reuse`).
+  Deleting the last copy keeps its rows under `remembered:<content>` (Settings > Face scan data > Deleted photos can
+  forget them); every unscoped query must leave those out (`present()`). Photos inside `.rpa` archives are scanned from memory when
+  "Open .rpa archives as folders" is on, stored as `<archive>.rpa/<member>` (`RpaFs.storedPath` / `filePath`). Copies of a photo
+  are listed and counted once and grouped once (`FaceStore.copies`). The NSFW scan still goes by path and skips archives.
 - `PeopleClusterer`: constrained **average-linkage** agglomerative clustering over a kNN graph (`OnnxKnn` = Gemm+TopK
   ONNX model; `BruteForceNeighborFinder` is the Kotlin fallback/test path). `linkThreshold 0.42`, then a margin-tested
   attach step (`attachThreshold 0.33`, `attachMargin 0.06`). **Every run regroups all people not in

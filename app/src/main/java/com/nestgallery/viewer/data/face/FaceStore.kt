@@ -129,12 +129,14 @@ class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
     private val paths = ArrayList<String>()
     private val pathIndex = HashMap<String, Int>()
     private val fileRows = ArrayList<MutableList<Int>>()
+    /** What each file contains ([ContentId]); null = unknown. Files with the same content are copies of one photo. */
+    private val fileContent = ArrayList<String?>()
 
     val size: Int get() = lock.read { matrix.rows }
     val liveCount: Int get() = lock.read { (0 until matrix.rows).count { alive[it] } }
 
     /** @return row index */
-    fun add(faceId: Long, path: String, personId: Long, quality: Float, embedding: FloatArray): Int = lock.write {
+    fun add(faceId: Long, path: String, personId: Long, quality: Float, embedding: FloatArray, content: String? = null): Int = lock.write {
         val row = matrix.addRow(embedding)
         if (row >= faceIds.size) {
             val n = faceIds.size * 2
@@ -142,12 +144,40 @@ class FaceStore(val dim: Int = FaceMath.EMBED_DIM) {
             qualities = qualities.copyOf(n); alive = alive.copyOf(n)
         }
         val fi = pathIndex.getOrPut(path) {
-            paths.add(path); fileRows.add(ArrayList()); paths.size - 1
+            paths.add(path); fileRows.add(ArrayList()); fileContent.add(null); paths.size - 1
         }
         faceIds[row] = faceId; fileIdx[row] = fi; personIds[row] = personId
         qualities[row] = quality; alive[row] = true
         fileRows[fi].add(row)
+        fileContent[fi] = content?.ifEmpty { null }
         row
+    }
+
+    fun setContent(path: String, content: String) = lock.write { pathIndex[path]?.let { fileContent[it] = content.ifEmpty { null } } }
+
+    /** The same for every copy of a photo. */
+    fun photoKey(row: Int): String = lock.read { fileContent[fileIdx[row]] ?: paths[fileIdx[row]] }
+
+    /** Number of different photos among [rows] (copies of one photo count once). */
+    fun countPhotos(rows: IntArray): Int = lock.read { rows.mapTo(HashSet()) { fileContent[fileIdx[it]] ?: paths[fileIdx[it]] }.size }
+
+    /**
+     * Faces of further copies of a photo -> the same face in the copy that stands for all of them (one whose faces have
+     * a person, and an ordinary file rather than one in an archive, if there is a choice). Grouping looks at one copy only:
+     * otherwise copies would fill each other's neighbour lists and a stranger in one photo would look like two photos.
+     */
+    fun copies(): Map<Int, Int> = lock.read {
+        val byContent = HashMap<String, MutableList<Int>>()
+        for (fi in paths.indices) if (fileRows[fi].isNotEmpty()) fileContent[fi]?.let { byContent.getOrPut(it) { ArrayList(1) }.add(fi) }
+        val out = HashMap<Int, Int>()
+        for (files in byContent.values) {
+            if (files.size < 2) continue
+            val main = files.maxWith(compareBy<Int> { fi -> fileRows[fi].count { personIds[it] != 0L } }
+                .thenBy { !paths[it].contains(".rpa/", ignoreCase = true) }.thenByDescending { it })
+            for (fi in files) if (fi != main && fileRows[fi].size == fileRows[main].size)
+                for ((j, r) in fileRows[fi].withIndex()) out[r] = fileRows[main][j]
+        }
+        out
     }
 
     /** Tombstones every face of a file (used when a changed photo is re-scanned). */

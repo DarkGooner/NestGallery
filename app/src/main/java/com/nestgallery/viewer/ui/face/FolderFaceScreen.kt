@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.face
 
+import com.nestgallery.viewer.data.rpa.RpaFs
 import com.nestgallery.viewer.ui.PickMark
 import android.graphics.Bitmap
 import android.net.Uri
@@ -246,6 +247,10 @@ fun FolderFaceScreen(
         if (scanStatus is ScanStatus.Completed || scanStatus is ScanStatus.Idle) {
             refreshPeople()
         }
+        val done = scanStatus as? ScanStatus.Completed
+        if (done != null && done.recognised > 0) android.widget.Toast.makeText(context,
+            "%,d photos recognised from earlier scans, %,d new ones scanned".format(done.recognised, done.totalScanned),
+            android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun runFaceSearch(embedding: FloatArray, threshold: Float) {
@@ -255,8 +260,8 @@ fun FolderFaceScreen(
             val all = scanner.searchFaces(embedding, root.file.absolutePath, threshold)
             // drop photos that no longer exist, keeping matches and tiles index-aligned (stat calls off the main thread)
             val (matches, docs) = withContext(Dispatchers.IO) {
-                val kept = all.filter { File(it.filePath).exists() }
-                kept to kept.map { m -> File(m.filePath).let { f -> DocEntry(f, f.name, false, f.length(), false) } }
+                val kept = all.filter { RpaFs.stat(File(it.filePath)) != null }
+                kept to kept.map { m -> File(m.filePath).let { f -> DocEntry(f, f.name, false, RpaFs.stat(f)?.size ?: 0L, false) } }
             }
             matchResults = matches
             matchedDocEntries = docs
@@ -294,7 +299,7 @@ fun FolderFaceScreen(
         val ids = selectedPeople.toList()
         scope.launch {
             peopleFiles = withContext(Dispatchers.IO) {
-                ids.flatMap { db.getImagePathsForPerson(it, root.file.absolutePath) }.distinct().map(::File).filter { it.exists() }
+                ids.flatMap { db.getImagePathsForPerson(it, root.file.absolutePath) }.distinct().map(::File).filter { RpaFs.stat(it) != null }
             }
             if (peopleFiles.isEmpty()) android.widget.Toast.makeText(context, "No photos to ${if (move) "move" else "copy"}", android.widget.Toast.LENGTH_SHORT).show()
             else peopleTransfer = move

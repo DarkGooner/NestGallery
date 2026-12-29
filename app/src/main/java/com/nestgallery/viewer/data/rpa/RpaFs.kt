@@ -29,11 +29,13 @@ object RpaFs {
     @Volatile var enabled: Boolean = false
     private val opened = ConcurrentHashMap<String, Opened>()
     private val locks = ConcurrentHashMap<String, Any>()
+    /** id -> the archive it belongs to (what `<id>.src` says). */
+    private val archives = ConcurrentHashMap<String, String>()
 
     fun init(context: Context) { if (root == null) root = File(context.cacheDir, "rpa") }
 
     /** For tests: where virtual paths live. */
-    fun initForTest(cacheRoot: File) { root = cacheRoot; opened.clear(); enabled = true }
+    fun initForTest(cacheRoot: File) { root = cacheRoot; opened.clear(); archives.clear(); enabled = true }
 
     fun isArchiveName(name: String) = name.endsWith(".rpa", ignoreCase = true)
 
@@ -109,6 +111,49 @@ object RpaFs {
         return inside.sumOf { it.length } to inside.size
     }
 
+    // ---- stored paths ----------------------------------------------------------------------------------------------
+
+    /**
+     * The path a photo is remembered under in the face database. A real file's own path; for something inside an archive
+     * `<archive>.rpa/<path inside>`, which lies under the game's folder (so "photos in this folder" just works), stays the
+     * same when the archive is replaced by a new version, and doesn't depend on the cache.
+     */
+    fun storedPath(path: String): String {
+        val r = root ?: return path
+        if (!path.startsWith(r.path + "/")) return path
+        val rest = path.substring(r.path.length + 1)
+        val archive = archiveOf(rest.substringBefore('/')) ?: return path
+        return if ('/' in rest) archive + "/" + rest.substringAfter('/') else archive
+    }
+
+    /** The reverse of [storedPath]: where the photo can be opened (see [ensure]). */
+    fun filePath(stored: String): String {
+        var at = stored.indexOf(".rpa/", ignoreCase = true)
+        while (at >= 0) {
+            val archive = File(stored.substring(0, at + 4))
+            if (archive.isFile) return open(archive)?.let { it.dir.path + stored.substring(at + 4) } ?: stored
+            at = stored.indexOf(".rpa/", at + 5, ignoreCase = true)
+        }
+        return stored
+    }
+
+    class Stat(val modified: Long, val size: Long)
+
+    /** Modified time and size of a real file or of a photo inside an archive (nothing is extracted); null if gone. */
+    fun stat(f: File): Stat? {
+        if (!isVirtual(f)) return if (f.isFile) Stat(f.lastModified(), f.length()) else null
+        val (o, rel) = resolve(f) ?: return null
+        val member = o?.members?.get(rel) ?: return null
+        return Stat(o.archive.lastModified(), member.length)
+    }
+
+    /** The bytes of a photo inside an archive, straight from the archive (nothing is written to disk). */
+    fun read(f: File): ByteArray? {
+        val (o, rel) = resolve(f) ?: return null
+        val member = o?.members?.get(rel) ?: return null
+        return try { RpaArchive.read(o.archive, member) } catch (e: Exception) { null }
+    }
+
     // ---- internals -------------------------------------------------------------------------------------------------
 
     /** (opened archive or null if unreadable, path inside it) for an archive file or a virtual path; null otherwise. */
@@ -118,11 +163,16 @@ object RpaFs {
             val rest = f.path.removePrefix(r.path + "/")
             val id = rest.substringBefore('/')
             val rel = if ('/' in rest) rest.substringAfter('/') else ""
-            val o = opened[id] ?: File(r, "$id.src").takeIf { it.isFile }?.readText()?.let { open(File(it)) }?.takeIf { it.dir.name == id }
+            val o = opened[id] ?: archiveOf(id)?.let { open(File(it)) }?.takeIf { it.dir.name == id }
             return o to rel.trimEnd('/')
         }
         if (enabled && isArchiveName(f.name) && f.isFile) return open(f) to ""
         return null
+    }
+
+    private fun archiveOf(id: String): String? {
+        archives[id]?.let { return it }
+        return File(root, "$id.src").takeIf { it.isFile }?.readText()?.also { archives[id] = it }
     }
 
     private fun idOf(archive: File): String {
@@ -134,6 +184,11 @@ object RpaFs {
         val r = root ?: return null
         val id = idOf(archive)
         opened[id]?.let { return it }
+        // a scan reads an archive from many threads: its index is parsed once
+        return synchronized(locks.getOrPut(id) { Any() }) { opened[id] ?: load(archive, r, id) }
+    }
+
+    private fun load(archive: File, r: File, id: String): Opened? {
         val members = try { RpaArchive.readIndex(archive) } catch (e: Exception) { return null }
         val tree = HashMap<String, LinkedHashMap<String, RpaMember?>>()
         tree[""] = LinkedHashMap()
@@ -153,9 +208,10 @@ object RpaFs {
         val byPath = members.values.associateBy { it.path.split('/').filter { p -> p.isNotEmpty() && p != "." && p != ".." }.joinToString("/") }
         val o = Opened(archive, File(r, id), byPath, tree.mapValues { (_, v) -> v.entries.map { it.key to it.value } })
         r.mkdirs()
+        archives[id] = archive.absolutePath
         try { File(r, "$id.src").writeText(archive.absolutePath) } catch (_: Exception) {}
         // keep a few archives' indexes in memory (big games have tens of thousands of members)
-        if (opened.size >= 8) opened.keys.firstOrNull()?.let { opened.remove(it) }
+        if (opened.size >= 16) opened.keys.firstOrNull()?.let { opened.remove(it) }
         opened[id] = o
         return o
     }

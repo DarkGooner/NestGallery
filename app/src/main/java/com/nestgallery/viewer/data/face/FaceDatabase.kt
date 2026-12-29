@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.RectF
+import com.nestgallery.viewer.data.rpa.RpaFs
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -31,10 +32,20 @@ data class FaceDbStats(val totalPhotosIndexed: Int, val totalFacesFound: Int, va
 class NewFace(val bounds: RectF, val landmarksNorm: FloatArray, val embedding: FloatArray, val quality: Float)
 
 /** Everything detected in one photo; [lastModified]/[size] are the values seen when it was decoded. */
-class ScannedFile(val path: String, val lastModified: Long, val size: Long, val faces: List<NewFace>)
+class ScannedFile(
+    val path: String, val lastModified: Long, val size: Long, val faces: List<NewFace>,
+    /** [ContentId] of what was scanned; "" = it couldn't be scanned properly, so the result isn't reused for copies. */
+    val content: String
+)
+
+/** A scanned photo as stored; [content] null = scanned by a version that didn't note it. */
+class IndexedFile(val path: String, val lastModified: Long, val size: Long, val content: String?)
+
+/** A photo whose content was scanned before (see [FaceDatabase.reuse]). */
+class KnownFile(val path: String, val lastModified: Long, val size: Long, val content: String)
 
 /** One face row as loaded into the in-memory index. */
-class StoredFace(val id: Long, val path: String, val personId: Long, val quality: Float, val embedding: FloatArray)
+class StoredFace(val id: Long, val path: String, val personId: Long, val quality: Float, val embedding: FloatArray, val content: String?)
 
 class FaceLocation(val path: String, val landmarksNorm: FloatArray)
 
@@ -49,6 +60,11 @@ class DeletedFaces(val paths: List<String>, val faceIds: List<Long>, val thumbna
  *
  * person_id: > 0 person, 0 not yet assigned, -1 dismissed by the user (never re-clustered).
  * Embeddings are stored as int8 + scale (516 bytes instead of 2 KB); the in-memory index uses the same format.
+ *
+ * Photos are recognised by content ([ContentId], indexed_files.content), not by name: a copy, an extracted or a downloaded-
+ * again photo takes over the faces already found in it ([reuse]). When the last copy of a photo is deleted, its rows stay
+ * under the path `remembered:<content>`, with people and corrections; everything that counts or lists photos leaves
+ * them out. Paths inside Ren'Py archives are stored as [RpaFs.storedPath].
  */
 class FaceDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -63,8 +79,9 @@ class FaceDatabase private constructor(context: Context) :
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS indexed_files (
                 path TEXT PRIMARY KEY, last_modified INTEGER NOT NULL, size INTEGER NOT NULL,
-                face_count INTEGER NOT NULL, scanned_at INTEGER NOT NULL)"""
+                face_count INTEGER NOT NULL, scanned_at INTEGER NOT NULL, content TEXT)"""
         )
+        createContentIndex(db)
         // locked = the user curated this person (merged, corrected, answered "same person?"): never regrouped.
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS people (
@@ -100,6 +117,15 @@ class FaceDatabase private constructor(context: Context) :
             db.execSQL("ALTER TABLE people ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
             createNotSame(db)
         }
+        // v6: photos are recognised by content. NULL for photos scanned before; the next scan fills it in.
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE indexed_files ADD COLUMN content TEXT")
+            createContentIndex(db)
+        }
+    }
+
+    private fun createContentIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_files_content ON indexed_files(content)")
     }
 
     /** face_id must never be grouped into person_id again (the user removed it from that person). */
@@ -125,14 +151,141 @@ class FaceDatabase private constructor(context: Context) :
 
     // ---- scanning ------------------------------------------------------------------------------
 
-    /** path -> (lastModified, size) for every indexed file under [folderPath]; one query instead of one per photo. */
-    fun loadIndexedFiles(folderPath: String): HashMap<String, Pair<Long, Long>> {
+    /** Every indexed file under [folderPath] by (stored) path; one query instead of one per photo. */
+    fun loadIndexedFiles(folderPath: String): HashMap<String, IndexedFile> {
         val (eq, lo, hi) = range(folderPath)
-        val out = HashMap<String, Pair<Long, Long>>()
+        val out = HashMap<String, IndexedFile>()
         readableDatabase.rawQuery(
-            "SELECT path, last_modified, size FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)", arrayOf(eq, lo, hi)
-        ).use { while (it.moveToNext()) out[it.getString(0)] = Pair(it.getLong(1), it.getLong(2)) }
+            "SELECT path, last_modified, size, content FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)", arrayOf(eq, lo, hi)
+        ).use { while (it.moveToNext()) out[it.getString(0)] = IndexedFile(it.getString(0), it.getLong(1), it.getLong(2), it.getString(3)) }
         return out
+    }
+
+    // ---- the same photo again (by content) -----------------------------------------------------------------------
+
+    /** Photos scanned by an older version, which didn't note their content. */
+    fun filesWithoutContent(): List<IndexedFile> {
+        val out = ArrayList<IndexedFile>()
+        readableDatabase.rawQuery("SELECT path, last_modified, size FROM indexed_files WHERE content IS NULL", null)
+            .use { while (it.moveToNext()) out.add(IndexedFile(it.getString(0), it.getLong(1), it.getLong(2), null)) }
+        return out
+    }
+
+    /** path -> content */
+    fun setContents(contents: List<Pair<String, String>>) = inTransaction { db ->
+        for ((path, content) in contents) db.execSQL("UPDATE indexed_files SET content = ? WHERE path = ?", arrayOf(content, path))
+    }
+
+    /** path -> known content, for those of [paths] that are indexed. */
+    fun contentsOf(paths: List<String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (part in paths.chunked(500)) readableDatabase.rawQuery(
+            "SELECT path, content FROM indexed_files WHERE content > '' AND path IN (${part.joinToString(",") { "?" }})", part.toTypedArray()
+        ).use { while (it.moveToNext()) out[it.getString(0)] = it.getString(1) }
+        return out
+    }
+
+    /** Sizes of all photos whose content is known: a photo of another size is certainly new. */
+    fun knownSizes(): Set<Long> {
+        val out = HashSet<Long>()
+        readableDatabase.rawQuery("SELECT DISTINCT size FROM indexed_files WHERE content > ''", null).use { while (it.moveToNext()) out.add(it.getLong(0)) }
+        return out
+    }
+
+    /** Only date changed: notes the new one, so the next scan doesn't look at the photo again. */
+    fun updateTimes(files: List<KnownFile>) = inTransaction { db ->
+        for (f in files) db.execSQL("UPDATE indexed_files SET last_modified = ?, size = ? WHERE path = ?", arrayOf<Any>(f.lastModified, f.size, f.path))
+    }
+
+    /**
+     * Gives each of [files] the faces already found in the same photo elsewhere, with their people and corrections. If that
+     * other photo is gone ([exists] false, or it was remembered) its rows move over, else they are copied.
+     * @return for each of [files]: its faces and the path they were moved from (if any), or null if its content is new
+     */
+    fun reuse(files: List<KnownFile>, exists: (String) -> Boolean): List<Reused?> = inTransaction { db ->
+        val now = System.currentTimeMillis()
+        val copyFace = db.compileStatement(
+            "INSERT INTO faces(file_path,rect_left,rect_top,rect_right,rect_bottom,landmarks,quality,person_id,embedding,created_at) " +
+                "SELECT ?,rect_left,rect_top,rect_right,rect_bottom,landmarks,quality,person_id,embedding,? FROM faces WHERE id = ?"
+        )
+        val out = files.map { f ->
+            val donors = ArrayList<String>()
+            db.rawQuery("SELECT path FROM indexed_files WHERE content = ? AND path <> ?", arrayOf(f.content, f.path)).use { while (it.moveToNext()) donors.add(it.getString(0)) }
+            if (donors.isEmpty()) return@map null
+            val gone = donors.firstOrNull { it.startsWith(REMEMBERED) || !exists(it) }
+            release(db, f.path)                                   // what was at this path before (an older version of the photo)
+            if (gone != null) {
+                db.execSQL("UPDATE faces SET file_path = ? WHERE file_path = ?", arrayOf(f.path, gone))
+                db.execSQL("UPDATE indexed_files SET path = ?, last_modified = ?, size = ? WHERE path = ?", arrayOf<Any>(f.path, f.lastModified, f.size, gone))
+            } else {
+                val ids = ArrayList<Long>()
+                db.rawQuery("SELECT id FROM faces WHERE file_path = ? ORDER BY id", arrayOf(donors[0])).use { while (it.moveToNext()) ids.add(it.getLong(0)) }
+                for (id in ids) {
+                    copyFace.bindString(1, f.path); copyFace.bindLong(2, now); copyFace.bindLong(3, id)
+                    val copy = copyFace.executeInsert()
+                    db.execSQL("INSERT OR IGNORE INTO face_rejections(face_id, person_id) SELECT ?, person_id FROM face_rejections WHERE face_id = ?", arrayOf(copy, id))
+                }
+                db.execSQL("INSERT OR REPLACE INTO indexed_files(path,last_modified,size,face_count,scanned_at,content) VALUES(?,?,?,?,?,?)",
+                    arrayOf<Any>(f.path, f.lastModified, f.size, ids.size, now, f.content))
+            }
+            val faces = ArrayList<StoredFace>()
+            db.rawQuery("SELECT id, person_id, quality, embedding FROM faces WHERE file_path = ? ORDER BY id", arrayOf(f.path)).use {
+                while (it.moveToNext()) faces.add(StoredFace(it.getLong(0), f.path, it.getLong(1), it.getFloat(2), decodeEmbedding(it.getBlob(3)), f.content))
+            }
+            Reused(faces, gone)
+        }
+        copyFace.close()
+        out
+    }
+
+    class Reused(val faces: List<StoredFace>, val movedFrom: String?)
+
+    /** The photos at [paths] are gone from disk: remembers them if they were the last copy, else drops their rows. */
+    fun releasePaths(paths: Collection<String>) = inTransaction { db ->
+        for (p in paths) release(db, p)
+        refreshPersonCounts(db)
+    }
+
+    private fun release(db: SQLiteDatabase, path: String) {
+        val content = db.rawQuery("SELECT content FROM indexed_files WHERE path = ?", arrayOf(path)).use { if (it.moveToFirst()) it.getString(0) else null }
+        val last = !content.isNullOrEmpty() &&
+            !db.rawQuery("SELECT 1 FROM indexed_files WHERE content = ? AND path <> ? LIMIT 1", arrayOf(content, path)).use { it.moveToFirst() }
+        if (last) {
+            db.execSQL("UPDATE faces SET file_path = ? WHERE file_path = ?", arrayOf(REMEMBERED + content, path))
+            db.execSQL("UPDATE indexed_files SET path = ? WHERE path = ?", arrayOf(REMEMBERED + content, path))
+        } else drop(db, path)
+    }
+
+    private fun drop(db: SQLiteDatabase, path: String) {
+        db.execSQL("DELETE FROM face_rejections WHERE face_id IN (SELECT id FROM faces WHERE file_path = ?)", arrayOf(path))
+        db.execSQL("DELETE FROM faces WHERE file_path = ?", arrayOf(path))
+        db.execSQL("DELETE FROM indexed_files WHERE path = ?", arrayOf(path))
+    }
+
+    /** (photos, faces) kept for deleted photos. */
+    fun rememberedStats(): Pair<Int, Int> =
+        readableDatabase.rawQuery("SELECT COUNT(*), COALESCE(SUM(face_count),0) FROM indexed_files WHERE NOT ${present("path")}", null)
+            .use { if (it.moveToFirst()) it.getInt(0) to it.getInt(1) else 0 to 0 }
+
+    /** Forgets the deleted photos too. @return thumbnails nobody needs any more */
+    fun forgetRemembered(): List<String> = inTransaction { db ->
+        val gone = "file_path >= '$REMEMBERED' AND file_path < '$REMEMBERED_END'"
+        val thumbs = ArrayList<String>()
+        db.rawQuery("SELECT thumbnail_path FROM faces WHERE thumbnail_path IS NOT NULL AND $gone", null).use { while (it.moveToNext()) thumbs.add(it.getString(0)) }
+        db.execSQL("DELETE FROM face_rejections WHERE face_id IN (SELECT id FROM faces WHERE $gone)")
+        db.execSQL("DELETE FROM faces WHERE $gone")
+        db.execSQL("DELETE FROM indexed_files WHERE NOT ${present("path")}")
+        refreshPersonCounts(db)
+        thumbs
+    }
+
+    /** SQL: [column] is the path of a photo that exists, not of a remembered one. */
+    private fun present(column: String) = "($column < '$REMEMBERED' OR $column >= '$REMEMBERED_END')"
+
+    private fun <T> inTransaction(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { return block(db).also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
     }
 
     /**
@@ -149,8 +302,8 @@ class FaceDatabase private constructor(context: Context) :
                 "INSERT INTO faces(file_path,rect_left,rect_top,rect_right,rect_bottom,landmarks,quality,person_id,embedding,created_at) VALUES(?,?,?,?,?,?,?,0,?,?)"
             )
             for (f in files) {
-                db.execSQL("DELETE FROM face_rejections WHERE face_id IN (SELECT id FROM faces WHERE file_path = ?)", arrayOf(f.path))
-                db.delete("faces", "file_path = ?", arrayOf(f.path))
+                val same = f.content.isNotEmpty() && db.rawQuery("SELECT 1 FROM indexed_files WHERE path = ? AND content = ?", arrayOf(f.path, f.content)).use { it.moveToFirst() }
+                if (same) drop(db, f.path) else release(db, f.path)         // the photo it replaces is remembered
                 val faceIds = ArrayList<Long>(f.faces.size)
                 for (face in f.faces) {
                     insertFace.clearBindings()
@@ -166,7 +319,7 @@ class FaceDatabase private constructor(context: Context) :
                 ids.add(faceIds)
                 val cv = ContentValues().apply {
                     put("path", f.path); put("last_modified", f.lastModified); put("size", f.size)
-                    put("face_count", f.faces.size); put("scanned_at", now)
+                    put("face_count", f.faces.size); put("scanned_at", now); put("content", f.content)
                 }
                 db.insertWithOnConflict("indexed_files", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -178,10 +331,11 @@ class FaceDatabase private constructor(context: Context) :
         return ids
     }
 
-    /** Streams every stored face (used once to build the in-memory index). */
+    /** Streams every face of an existing photo (used once to build the in-memory index). */
     fun forEachFace(block: (StoredFace) -> Unit) {
-        readableDatabase.rawQuery("SELECT id, file_path, person_id, quality, embedding FROM faces", null).use {
-            while (it.moveToNext()) block(StoredFace(it.getLong(0), it.getString(1), it.getLong(2), it.getFloat(3), decodeEmbedding(it.getBlob(4))))
+        readableDatabase.rawQuery("SELECT f.id, f.file_path, f.person_id, f.quality, f.embedding, i.content FROM faces f LEFT JOIN indexed_files i ON i.path = f.file_path " +
+            "WHERE ${present("f.file_path")} ORDER BY f.id", null).use {
+            while (it.moveToNext()) block(StoredFace(it.getLong(0), it.getString(1), it.getLong(2), it.getFloat(3), decodeEmbedding(it.getBlob(4)), it.getString(5)))
         }
     }
 
@@ -298,7 +452,12 @@ class FaceDatabase private constructor(context: Context) :
         db.beginTransaction()
         try {
             for (path in paths) {
-                db.rawQuery("SELECT id FROM faces WHERE person_id = ? AND file_path = ?", arrayOf(personId.toString(), path)).use {
+                // every copy of the photo: the same correction applies to all of them
+                val stored = RpaFs.storedPath(path)
+                db.rawQuery(
+                    "SELECT id FROM faces WHERE person_id = ? AND (file_path = ? OR file_path IN (SELECT path FROM indexed_files " +
+                        "WHERE content > '' AND content = (SELECT content FROM indexed_files WHERE path = ?)))", arrayOf(personId.toString(), stored, stored)
+                ).use {
                     while (it.moveToNext()) removed.add(it.getLong(0))
                 }
             }
@@ -353,9 +512,11 @@ class FaceDatabase private constructor(context: Context) :
     }
 
     private fun refreshPersonCounts(db: SQLiteDatabase) {
-        db.execSQL("UPDATE people SET face_count = (SELECT COUNT(*) FROM faces WHERE faces.person_id = people.id)")
-        // An unnamed person left without faces is gone; a named one is kept (the name is the user's work).
-        db.execSQL("DELETE FROM people WHERE named = 0 AND face_count = 0")
+        db.execSQL("UPDATE people SET face_count = (SELECT COUNT(DISTINCT $PHOTO) FROM faces f " +
+            "LEFT JOIN indexed_files i ON i.path = f.file_path WHERE f.person_id = people.id AND ${present("f.file_path")})")
+        // An unnamed person left without faces is gone; a named one is kept (the name is the user's work). Faces of deleted
+        // photos count here: the person comes back with them.
+        db.execSQL("DELETE FROM people WHERE named = 0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id > 0)")
         dropDanglingPairs(db)
     }
 
@@ -385,17 +546,16 @@ class FaceDatabase private constructor(context: Context) :
         } finally { db.endTransaction() }
     }
 
-    /** Files or folders were deleted: their faces go (people left without faces are dropped unless named). */
+    /** Files or folders were deleted: their photos leave every list but stay remembered (see the class comment). */
     fun forgetPaths(paths: Collection<String>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             for (path in paths) {
                 val (eq, lo, hi) = range(path)
-                val where = "file_path = ? OR (file_path >= ? AND file_path < ?)"
-                db.execSQL("DELETE FROM face_rejections WHERE face_id IN (SELECT id FROM faces WHERE $where)", arrayOf(eq, lo, hi))
-                db.execSQL("DELETE FROM faces WHERE $where", arrayOf(eq, lo, hi))
-                db.execSQL("DELETE FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)", arrayOf(eq, lo, hi))
+                val files = ArrayList<String>()
+                db.rawQuery("SELECT path FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?)", arrayOf(eq, lo, hi)).use { while (it.moveToNext()) files.add(it.getString(0)) }
+                for (f in files) release(db, f)
             }
             refreshPersonCounts(db)
             db.setTransactionSuccessful()
@@ -420,8 +580,9 @@ class FaceDatabase private constructor(context: Context) :
     fun getPeopleInFolder(folderPath: String): List<PersonEntity> {
         val (eq, lo, hi) = range(folderPath)
         val sql = """
-            SELECT p.id, p.name, p.cover_face_id, COUNT(f.id) AS n, fc.thumbnail_path
+            SELECT p.id, p.name, p.cover_face_id, COUNT(DISTINCT $PHOTO) AS n, fc.thumbnail_path
             FROM faces f JOIN people p ON p.id = f.person_id
+            LEFT JOIN indexed_files i ON i.path = f.file_path
             LEFT JOIN faces fc ON fc.id = p.cover_face_id
             WHERE f.person_id > 0 AND (f.file_path = ? OR (f.file_path >= ? AND f.file_path < ?))
             GROUP BY p.id HAVING n >= $MIN_FACES_TO_SHOW
@@ -439,20 +600,25 @@ class FaceDatabase private constructor(context: Context) :
             arrayOf(personId.toString())
         ).use { if (it.moveToFirst()) PersonEntity(it.getLong(0), it.getString(1), it.getLong(2), it.getInt(3), it.getString(4)) else null }
 
+    /** The person's photos, each once: of several copies an ordinary file is listed rather than one in an archive. */
     fun getImagePathsForPerson(personId: Long, folderPath: String? = null): List<String> {
-        val out = ArrayList<String>()
-        if (folderPath != null) {
-            val (eq, lo, hi) = range(folderPath)
-            readableDatabase.rawQuery(
-                "SELECT DISTINCT file_path FROM faces WHERE person_id = ? AND (file_path = ? OR (file_path >= ? AND file_path < ?)) ORDER BY file_path",
-                arrayOf(personId.toString(), eq, lo, hi)
-            ).use { while (it.moveToNext()) out.add(it.getString(0)) }
-        } else {
-            readableDatabase.rawQuery("SELECT DISTINCT file_path FROM faces WHERE person_id = ? ORDER BY file_path", arrayOf(personId.toString()))
-                .use { while (it.moveToNext()) out.add(it.getString(0)) }
+        val scope = folderPath?.let { range(it) }
+        val best = LinkedHashMap<String, String>()
+        readableDatabase.rawQuery(
+            "SELECT DISTINCT f.file_path, $PHOTO FROM faces f LEFT JOIN indexed_files i ON i.path = f.file_path WHERE f.person_id = ? AND " +
+                (if (scope == null) present("f.file_path") else "(f.file_path = ? OR (f.file_path >= ? AND f.file_path < ?))") + " ORDER BY f.file_path",
+            listOfNotNull(personId.toString(), scope?.first, scope?.second, scope?.third).toTypedArray()
+        ).use {
+            while (it.moveToNext()) {
+                val path = it.getString(0); val photo = it.getString(1)
+                val had = best[photo]
+                if (had == null || (isInArchive(had) && !isInArchive(path))) best[photo] = path
+            }
         }
-        return out
+        return best.values.sorted().map { RpaFs.filePath(it) }
     }
+
+    private fun isInArchive(stored: String) = stored.contains(".rpa/", ignoreCase = true)
 
     fun renamePerson(personId: Long, newName: String) {
         writableDatabase.update(
@@ -489,9 +655,9 @@ class FaceDatabase private constructor(context: Context) :
     fun totalStats(): FaceDbStats {
         fun count(sql: String): Int = readableDatabase.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         return FaceDbStats(
-            count("SELECT COUNT(*) FROM indexed_files"),
-            count("SELECT COUNT(*) FROM faces"),
-            count("SELECT COUNT(*) FROM people")
+            count("SELECT COUNT(*) FROM indexed_files WHERE ${present("path")}"),
+            count("SELECT COUNT(*) FROM faces WHERE ${present("file_path")}"),
+            count("SELECT COUNT(*) FROM people WHERE named = 1 OR id IN (SELECT person_id FROM faces WHERE ${present("file_path")})")
         )
     }
 
@@ -499,7 +665,7 @@ class FaceDatabase private constructor(context: Context) :
     fun scannedFolders(): List<FaceDataFolder> {
         val photos = HashMap<String, Int>()
         val faces = HashMap<String, Int>()
-        readableDatabase.rawQuery("SELECT path, face_count FROM indexed_files", null).use {
+        readableDatabase.rawQuery("SELECT path, face_count FROM indexed_files WHERE ${present("path")}", null).use {
             while (it.moveToNext()) {
                 val dir = File(it.getString(0)).parent ?: continue
                 photos.merge(dir, 1, Int::plus)
@@ -566,13 +732,17 @@ class FaceDatabase private constructor(context: Context) :
      * doesn't treat '_' or '%' in folder names as wildcards.
      */
     private fun range(folderPath: String): Triple<String, String, String> {
-        val root = folderPath.trimEnd(File.separatorChar, '/')
+        val root = RpaFs.storedPath(folderPath).trimEnd(File.separatorChar, '/')
         return Triple(root, "$root/", "${root}0")
     }
 
     companion object {
         const val DB_NAME = "nest_faces.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
+        private const val REMEMBERED = "remembered:"
+        private const val REMEMBERED_END = "remembered;"      // the character after ':'
+        /** SQL: the same for every copy of a photo (f = faces, i = its indexed_files row). */
+        private const val PHOTO = "COALESCE(NULLIF(i.content, ''), f.file_path)"
         const val MIN_FACES_TO_SHOW = 2
 
         @Volatile private var INSTANCE: FaceDatabase? = null

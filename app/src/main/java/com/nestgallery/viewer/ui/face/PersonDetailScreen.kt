@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.ui.face
 
+import com.nestgallery.viewer.data.rpa.RpaFs
 import com.nestgallery.viewer.ui.PickMark
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
@@ -137,8 +138,7 @@ fun PersonDetailScreen(
                 val p = db.getPersonById(personId)
                 val entries = db.getImagePathsForPerson(personId, folderPath).mapNotNull { path ->
                     val file = File(path)
-                    if (file.exists()) DocEntry(file = file, name = file.name, isDirectory = false, size = file.length(), isVideo = false)
-                    else null
+                    RpaFs.stat(file)?.let { DocEntry(file = file, name = file.name, isDirectory = false, size = it.size, isVideo = false) }
                 }
                 p to entries
             }

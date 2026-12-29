@@ -168,7 +168,8 @@ NestGallery is a high-performance, privacy-focused, offline-first media gallery 
   `<id>.src` maps back after a restart). Listings come from the index; a member is extracted only when its bytes
   are needed (`ensure`): `RpaFetcher` (Coil: thumbnails, viewer), `ui/files/WhenOnDisk` (VLC), copy / share / open.
   Moving, renaming or deleting inside an archive, or adding to one, is refused (`FileOps.ARCHIVE_READ_ONLY`); the
-  archive file itself can be renamed / deleted. Face and NSFW scans skip archive members (would extract them all).
+  archive file itself can be renamed / deleted. The face scan reads members from memory (`RpaFs.read`) and stores them as
+  `<archive>.rpa/<member>` (`storedPath`); the NSFW scan skips them.
 - Fixtures: `app/src/test/resources/rpa`, written by `tools/rpa-fixtures/make_rpa.py` (checked with rpatool).
 
 #### [`app/src/main/java/com/nestgallery/viewer/data/FileOps.kt`](file:///d:/Projects/NestGallery/app/src/main/java/com/nestgallery/viewer/data/FileOps.kt)

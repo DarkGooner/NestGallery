@@ -1,5 +1,6 @@
 package com.nestgallery.viewer.data
 
+import com.nestgallery.viewer.data.face.ContentId
 import com.nestgallery.viewer.data.rpa.RpaArchive
 import com.nestgallery.viewer.data.rpa.RpaFs
 import org.junit.Assert.assertArrayEquals
@@ -151,5 +152,42 @@ class RpaArchiveTest {
             assertFalse(all[0].isDirectory || all[0].isArchive || all[0].isMedia)
             assertNull(RpaFs.list(File(dir, "a.rpa")))
         } finally { RpaFs.enabled = true }
+    }
+
+    /** The face index knows a photo in an archive by a path that outlives the archive's versions and the cache. */
+    @Test
+    fun storedPathsAndContentOfArchivedPhotos() {
+        val cache = tmp.newFolder("cache2")
+        RpaFs.initForTest(cache)
+        val game = tmp.newFolder("Game.rpa")                      // a folder with a misleading name
+        val archive = fixture("v3_p5_prefix.rpa").copyTo(File(game, "images.rpa"))
+        val room = File(RpaFs.folderOf(archive)!!, "images/bg/room.png")
+        val stored = RpaFs.storedPath(room.path)
+        assertEquals("${archive.path}/images/bg/room.png", stored)
+        assertEquals(room.path, RpaFs.filePath(stored))
+        assertEquals("${game.path}/a.png", RpaFs.storedPath("${game.path}/a.png"))
+        assertEquals("${game.path}/a.png", RpaFs.filePath("${game.path}/a.png"))
+
+        // same content as the extracted file, without writing anything
+        assertEquals(roomPng.size.toLong(), RpaFs.stat(room)!!.size)
+        val inside = ContentId.of(RpaFs.read(room)!!)
+        assertFalse(room.exists())
+        val extracted = File(game, "room.png").apply { writeBytes(roomPng) }
+        assertEquals(ContentId.of(extracted), inside)
+        assertEquals(32, inside.length)
+        assertFalse(ContentId.of(roomPng.copyOf().also { it[100] = 1 }) == inside)
+
+        // another version of the archive: new cache paths, same stored path
+        archive.setLastModified(archive.lastModified() - 60_000)
+        val again = File(RpaFs.folderOf(archive)!!, "images/bg/room.png")
+        assertFalse(again == room)
+        assertEquals(stored, RpaFs.storedPath(again.path))
+        assertEquals(again.path, RpaFs.filePath(stored))
+
+        // after a restart (nothing in memory) and once the archive is gone
+        RpaFs.initForTest(cache)
+        assertEquals(stored, RpaFs.storedPath(again.path))
+        assertTrue(archive.delete())
+        assertNull(RpaFs.stat(File(RpaFs.filePath(stored))))
     }
 }

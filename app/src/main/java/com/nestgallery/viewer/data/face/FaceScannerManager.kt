@@ -14,6 +14,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +49,8 @@ sealed class ScanStatus {
     data class Paused(val scannedCount: Int, val totalCount: Int, val facesFound: Int) : ScanStatus()
     /** Photos are done; faces are being grouped into people. */
     data class Grouping(val done: Int, val total: Int) : ScanStatus()
-    data class Completed(val totalScanned: Int, val facesFound: Int) : ScanStatus()
+    /** [recognised]: photos that took over an earlier result (copies, downloaded again, extracted). */
+    data class Completed(val totalScanned: Int, val facesFound: Int, val recognised: Int = 0) : ScanStatus()
 }
 
 /** Where the face models run during a scan (Settings). The GPU goes through Qualcomm QNN, so only Snapdragon phones have it. */
@@ -119,6 +122,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     private val thumbDir by lazy { File(appContext.filesDir, "face_thumbs").apply { mkdirs() } }
 
     init {
+        RpaFs.init(appContext)
         // A native crash while the GPU was being set up leaves the probe marker behind: don't try it again by itself.
         if (prefs.getBoolean(KEY_PROBE, false)) prefs.edit().remove(KEY_PROBE).putBoolean(KEY_GPU_CRASHED, true).commit()
         // The previous version cached face crops in cacheDir (evictable, and name-colliding). Drop them.
@@ -130,7 +134,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         storeMutex.withLock {
             if (storeLoaded) return
             withContext(Dispatchers.IO) {
-                database.forEachFace { f -> store.add(f.id, f.path, f.personId, f.quality, f.embedding) }
+                database.forEachFace { f -> store.add(f.id, f.path, f.personId, f.quality, f.embedding, f.content) }
             }
             storeLoaded = true
         }
@@ -138,7 +142,13 @@ class FaceScannerManager private constructor(private val appContext: Context) {
 
     // ---- scanning ------------------------------------------------------------------------------
 
-    private class Decoded(val file: File, val lastModified: Long, val size: Long, val bitmap: Bitmap?)
+    /** A photo to scan. [path] is the one it is stored under ([RpaFs.storedPath]); [content] null = not looked at yet. */
+    private class ScanItem(val file: File, val path: String, val lastModified: Long, val size: Long, val content: String? = null) {
+        fun with(content: String) = ScanItem(file, path, lastModified, size, content)
+        fun known() = KnownFile(path, lastModified, size, content!!)
+    }
+
+    private class Decoded(val item: ScanItem, val bitmap: Bitmap?)
 
     fun startScanForFiles(files: List<File>, folderPath: String) {
         if (scanJob?.isActive == true) {
@@ -152,31 +162,146 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         scanJob = scope.launch {
             var scanned = 0
             var faces = 0
+            var recognised = 0
             try {
                 ensureStoreLoaded()
-                val indexed = withContext(Dispatchers.IO) { database.loadIndexedFiles(folderPath) }
-                val todo = withContext(Dispatchers.IO) {
-                    // photos inside Ren'Py archives are browse-only: scanning would extract every one of them
-                    files.filter { it.extension.lowercase() in imageExtensions && !RpaFs.isVirtual(it) }.filter { f ->
-                        val s = indexed[f.absolutePath]
-                        s == null || s.first != f.lastModified() || s.second != f.length()
-                    }
-                }
-                val result = runPipeline(todo)
-                scanned = result.first; faces = result.second
+                learnOldContents()
+                val changed = withContext(Dispatchers.IO) { changedFiles(files, folderPath) }
+                val (known, unknown) = identify(changed).partition { it.content != null }
+                // Photos scanned before take over that result; of several new copies of one photo, one is scanned
+                val copies = ArrayList<ScanItem>()
+                val todo = ArrayList<ScanItem>(unknown)
+                val first = HashSet<String>()
+                for (item in takeOver(known) { recognised += it }) if (first.add(item.content!!)) todo.add(item) else copies.add(item)
+                suspend fun scan(items: List<ScanItem>) = runPipeline(items) { photos, found -> scanned += photos; faces += found }
+                if (todo.isNotEmpty() || copies.isEmpty()) scan(todo)
+                val left = takeOver(copies) { recognised += it }
+                if (left.isNotEmpty()) scan(left)                    // their twin couldn't be scanned
             } catch (e: CancellationException) {
                 // fall through to grouping whatever was saved, then rethrow below
-                withContext(NonCancellable) { if (needsGrouping(scanned)) groupPeople(folderPath, scanned, faces) }
+                withContext(NonCancellable) { if (needsGrouping(scanned + recognised)) groupPeople(folderPath, scanned, faces) }
                 _status.value = ScanStatus.Idle(database.getFolderStats(folderPath))
                 throw e
             } catch (e: Exception) {
                 e.printStackTrace()
             }
-            if (needsGrouping(scanned)) groupPeople(folderPath, scanned, faces)
-            _status.value = ScanStatus.Completed(scanned, faces)
+            if (needsGrouping(scanned + recognised)) groupPeople(folderPath, scanned, faces)
+            _status.value = ScanStatus.Completed(scanned, faces, recognised)
             delay(1500)
             _status.value = ScanStatus.Idle(database.getFolderStats(folderPath))
         }
+    }
+
+    // ---- which photos are new (by content) ------------------------------------------------------
+
+    /** Once after the update: notes the content of the photos scanned by older versions, so they are recognised later. */
+    private suspend fun learnOldContents() {
+        val old = withContext(Dispatchers.IO) { database.filesWithoutContent() }
+        if (old.isEmpty()) return
+        val items = withContext(Dispatchers.IO) {
+            old.mapNotNull { f ->
+                val file = File(RpaFs.filePath(f.path))
+                val now = RpaFs.stat(file) ?: return@mapNotNull null
+                if (now.modified == f.lastModified && now.size == f.size) ScanItem(file, f.path, f.lastModified, f.size) else null
+            }
+        }
+        for (part in items.chunked(HASH_BATCH).withIndex()) {
+            val done = readContents(part.value, part.index * HASH_BATCH, items.size, "Learning the photos scanned earlier (only once)…")
+                .mapNotNull { item -> item.content?.let { item.path to it } }
+            withContext(Dispatchers.IO) { database.setContents(done) }
+            for ((path, content) in done) store.setContent(path, content)
+        }
+    }
+
+    /**
+     * The photos among [files] that are not indexed as they are now. Indexed photos of [folderPath] that are gone from
+     * disk are taken out of the lists on the way (and remembered).
+     */
+    private fun changedFiles(files: List<File>, folderPath: String): List<ScanItem> {
+        val indexed = database.loadIndexedFiles(folderPath)
+        val seen = HashSet<String>(files.size * 2)
+        val changed = ArrayList<ScanItem>()
+        for (f in files) {
+            if (f.extension.lowercase() !in imageExtensions) continue
+            val path = RpaFs.storedPath(f.absolutePath)
+            val now = RpaFs.stat(f) ?: continue
+            if (!seen.add(path)) continue
+            val had = indexed[path]
+            if (had == null || had.lastModified != now.modified || had.size != now.size) changed.add(ScanItem(f, path, now.modified, now.size))
+        }
+        val gone = indexed.values.filter { it.path !in seen && !it.content.isNullOrEmpty() && !stillThere(it.path) }.map { it.path }
+        if (gone.isNotEmpty()) {
+            val set = gone.toHashSet()
+            val affected = store.removeFilesWhere { it in set }
+            database.releasePaths(gone)
+            for (person in affected) refreshCover(person)
+        }
+        return changed
+    }
+
+    private fun stillThere(stored: String) = RpaFs.stat(File(RpaFs.filePath(stored))) != null
+
+    /**
+     * Notes the content of every photo in [items] that may be known already: one of the same size was scanned before, or
+     * is also in [items]. The others are certainly new; they are only read once, when they are scanned.
+     */
+    private suspend fun identify(items: List<ScanItem>): List<ScanItem> {
+        if (items.isEmpty()) return items
+        val sizes = withContext(Dispatchers.IO) { database.knownSizes() }
+        val times = items.groupingBy { it.size }.eachCount()
+        val (maybe, new) = items.partition { it.size in sizes || times.getValue(it.size) > 1 }
+        return new + readContents(maybe, 0, maybe.size, "Looking for photos scanned before…")
+    }
+
+    /** [items] with their content filled in (left null if unreadable), several files at once. */
+    private suspend fun readContents(items: List<ScanItem>, before: Int, total: Int, label: String): List<ScanItem> = coroutineScope {
+        val out = arrayOfNulls<ScanItem>(items.size)
+        val next = AtomicInteger(0)
+        val done = AtomicInteger(0)
+        val lastShown = AtomicLong(0L)
+        List(Runtime.getRuntime().availableProcessors().coerceIn(2, 6)) {
+            launch(Dispatchers.IO) {
+                while (isActive) {
+                    if (paused.value) paused.first { !it }
+                    val i = next.getAndIncrement()
+                    if (i >= items.size) break
+                    val item = items[i]
+                    val content = if (RpaFs.isVirtual(item.file)) RpaFs.read(item.file)?.let { ContentId.of(it) } else ContentId.of(item.file)
+                    out[i] = if (content != null) item.with(content) else item
+                    val n = done.incrementAndGet()
+                    val now = System.currentTimeMillis(); val shown = lastShown.get()
+                    if (now - shown > 300 && !paused.value && lastShown.compareAndSet(shown, now)) _status.value = ScanStatus.Scanning(before + n, total, 0, label)
+                }
+            }
+        }.joinAll()
+        out.map { it!! }
+    }
+
+    /**
+     * Photos whose content was scanned before take over that result ([FaceDatabase.reuse]); [onTaken] gets how many, batch by
+     * batch. @return the ones whose content is new
+     */
+    private suspend fun takeOver(items: List<ScanItem>, onTaken: (Int) -> Unit): List<ScanItem> {
+        if (items.isEmpty()) return items
+        // only the date changed: nothing else to do
+        val current = withContext(Dispatchers.IO) { database.contentsOf(items.map { it.path }) }
+        val (same, others) = items.partition { current[it.path] == it.content }
+        val new = ArrayList<ScanItem>()
+        withContext(Dispatchers.IO) { database.updateTimes(same.map { it.known() }) }
+        for (part in others.chunked(200)) {
+            withContext(Dispatchers.IO + NonCancellable) {             // database and index change together
+                val reused = database.reuse(part.map { it.known() }, ::stillThere)
+                for ((item, r) in part.zip(reused)) {
+                    if (r == null) { new.add(item); continue }
+                    r.movedFrom?.let { store.removeFile(it) }
+                    store.removeFile(item.path)
+                    for (f in r.faces) store.add(f.id, f.path, f.personId, f.quality, f.embedding, f.content)
+                }
+                onTaken(reused.count { it != null })
+            }
+            currentCoroutineContext().ensureActive()
+        }
+        return new
     }
 
     fun isScanning(): Boolean = scanJob?.isActive == true
@@ -243,14 +368,14 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    /** @return (photos processed, faces found) */
-    private suspend fun runPipeline(todo: List<File>): Pair<Int, Int> {
+    /** Scans [todo]; [onSaved] gets (photos, faces) of every saved batch. */
+    private suspend fun runPipeline(todo: List<ScanItem>, onSaved: (Int, Int) -> Unit) {
         val accel = _accelerator.value
-        if (accel == FaceAccelerator.PC) return runPcPipeline(todo)
+        if (accel == FaceAccelerator.PC) { runPcPipeline(todo, onSaved); return }
         if (todo.isNotEmpty() && accel != FaceAccelerator.CPU) _status.value = ScanStatus.Scanning(0, todo.size, 0, "Starting the GPU…")
         val gpu = if (todo.isNotEmpty() && accel != FaceAccelerator.CPU) withContext(Dispatchers.IO) { openGpu() } else null
         // Sessions are closed only after every worker has finished: coroutineScope waits for them even when cancelled.
-        try { return runPipeline(todo, accel, gpu) } finally { gpu?.close() }
+        try { runPipeline(todo, accel, gpu, onSaved) } finally { gpu?.close() }
     }
 
     /**
@@ -259,15 +384,15 @@ class FaceScannerManager private constructor(private val appContext: Context) {
      * the CPU part (reading / decoding) is limited to one per core. If the PC fails, that photo is analysed on the
      * phone and the PC is left alone for [PC_RETRY_MS] before it is tried again; no photo is lost.
      */
-    private suspend fun runPcPipeline(todo: List<File>): Pair<Int, Int> = coroutineScope {
+    private suspend fun runPcPipeline(todo: List<ScanItem>, onSaved: (Int, Int) -> Unit): Unit = coroutineScope {
         val cores = Runtime.getRuntime().availableProcessors()
         val cpuWorkers = cores.coerceIn(1, 8)
-        if (todo.isEmpty()) return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer })
+        if (todo.isEmpty()) return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer }, onSaved)
         _status.value = ScanStatus.Scanning(0, todo.size, 0, "Connecting to the PC…")
         val health = withContext(Dispatchers.IO) { RemoteFaceAnalyzer.check(pcEndpoint) }
         if (!health.ok) {
             _backendLabel.value = "CPU · $cpuWorkers photos at once (NVIDIA PC: ${health.message})"
-            return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer })
+            return@coroutineScope runPipeline(todo, List(cpuWorkers) { analyzer }, onSaved)
         }
         val remote = RemoteFaceAnalyzer(pcEndpoint)
         val total = todo.size
@@ -286,12 +411,14 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                     if (paused.value) paused.first { !it }
                     val i = next.getAndIncrement()
                     if (i >= total) break
-                    val f = todo[i]
-                    val lastModified = f.lastModified(); val size = f.length()
+                    val f = todo[i].file
+                    var bytes: ByteArray? = null
+                    var failed = false
+                    val item = cpu.withPermit { bytes = archived(todo[i]); identified(todo[i], bytes) }
                     var faces: List<NewFace>? = null
                     if (System.currentTimeMillis() >= downUntil.get()) {
-                        val payload = cpu.withPermit { remote.prepare(f) }
-                        if (payload == null) faces = emptyList()           // not decodable: no faces, as on the phone
+                        val payload = cpu.withPermit { remote.prepare(f, bytes) }
+                        if (payload == null) { faces = emptyList(); failed = true }    // not decodable: no faces, as on the phone
                         else try {
                             faces = remote.analyze(payload)
                         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -302,20 +429,21 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                     if (faces == null) {                                    // PC down: this photo on the phone
                         onPhone.incrementAndGet()
                         faces = cpu.withPermit {
-                            val bmp = FaceImageLoader.decodeFile(f)
+                            val bmp = decode(f, bytes)
+                            if (bmp == null) failed = true
                             try {
                                 bmp?.let { b -> analyzer.analyze(b).map { NewFace(it.bounds, it.landmarksNorm, it.embedding, it.quality) } }
                                     ?: emptyList()
-                            } catch (e: Exception) { emptyList() } finally { bmp?.recycle() }
+                            } catch (e: Exception) { failed = true; emptyList() } finally { bmp?.recycle() }
                         }
                     }
-                    results.send(ScannedFile(f.absolutePath, lastModified, size, faces))
+                    results.send(scannedFile(item, faces, failed))
                 }
             }
         }
         launch { workers.joinAll(); results.close() }
         try {
-            saveResults(results, total)
+            saveResults(results, total, onSaved)
         } finally {
             val fell = onPhone.get()
             if (fell > 0) _backendLabel.value = "NVIDIA PC · $fell photos done on the phone because the PC failed " +
@@ -323,7 +451,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         }
     }
 
-    private suspend fun runPipeline(todo: List<File>, accel: FaceAccelerator, gpu: GpuModels?): Pair<Int, Int> {
+    private suspend fun runPipeline(todo: List<ScanItem>, accel: FaceAccelerator, gpu: GpuModels?, onSaved: (Int, Int) -> Unit) {
         val cores = Runtime.getRuntime().availableProcessors()
         // Measured on a Snapdragon 7 Gen 3 (8 cores), 80 library photos, no saving: decoding (~35 ms per camera photo)
         // starved the models with 2 decoders. 2 decoders / 4 workers: 20.5 photos/s (16-17 when warm); 3 / 4: 25.2
@@ -352,12 +480,24 @@ class FaceScannerManager private constructor(private val appContext: Context) {
             else -> "CPU + GPU · ${workerAnalyzers.size - 2} CPU + 2 GPU photos at once; GPU: ${onGpu.joinToString(" + ")}" +
                 (if (gpu.note.isNotEmpty()) " (${gpu.note})" else "")
         }
-        return runPipeline(todo, workerAnalyzers)
+        runPipeline(todo, workerAnalyzers, onSaved)
     }
+
+    /** The photo's bytes if it is inside an archive (read once: for its content id and for decoding), else null. */
+    private fun archived(item: ScanItem): ByteArray? = if (RpaFs.isVirtual(item.file)) RpaFs.read(item.file) else null
+
+    private fun identified(item: ScanItem, bytes: ByteArray?): ScanItem =
+        if (item.content != null) item else item.with((if (bytes != null) ContentId.of(bytes) else ContentId.of(item.file)) ?: "")
+
+    private fun decode(f: File, bytes: ByteArray?): Bitmap? =
+        if (bytes != null) FaceImageLoader.decodeBytes(bytes) else if (RpaFs.isVirtual(f)) null else FaceImageLoader.decodeFile(f)
+
+    private fun scannedFile(item: ScanItem, faces: List<NewFace>, failed: Boolean) =
+        ScannedFile(item.path, item.lastModified, item.size, faces, if (failed) "" else item.content.orEmpty())
 
     /** Decoders -> one worker per entry of [workerAnalyzers] -> batched writer. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun runPipeline(todo: List<File>, workerAnalyzers: List<FaceAnalyzer>): Pair<Int, Int> = coroutineScope {
+    private suspend fun runPipeline(todo: List<ScanItem>, workerAnalyzers: List<FaceAnalyzer>, onSaved: (Int, Int) -> Unit): Unit = coroutineScope {
         val total = todo.size
         val cores = Runtime.getRuntime().availableProcessors()
         val decoderCount = (cores / 2).coerceIn(1, 4)
@@ -373,8 +513,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
                     if (paused.value) paused.first { !it }
                     val i = next.getAndIncrement()
                     if (i >= total) break
-                    val f = todo[i]
-                    decoded.send(Decoded(f, f.lastModified(), f.length(), FaceImageLoader.decodeFile(f)))
+                    val bytes = archived(todo[i])
+                    decoded.send(Decoded(identified(todo[i], bytes), decode(todo[i].file, bytes)))
                 }
             }
         }
@@ -382,21 +522,22 @@ class FaceScannerManager private constructor(private val appContext: Context) {
             launch(analysisDispatcher) {
                 for (d in decoded) {
                     val bmp = d.bitmap
+                    var failed = bmp == null
                     val found: List<NewFace> = try {
                         if (bmp == null) emptyList()
                         else analyzer.analyze(bmp).map { NewFace(it.bounds, it.landmarksNorm, it.embedding, it.quality) }
-                    } catch (e: Exception) { emptyList() } finally { bmp?.recycle() }
-                    results.send(ScannedFile(d.file.absolutePath, d.lastModified, d.size, found))
+                    } catch (e: Exception) { failed = true; emptyList() } finally { bmp?.recycle() }
+                    results.send(scannedFile(d.item, found, failed))
                 }
             }
         }
         launch { decoders.joinAll(); decoded.close() }
         launch { workers.joinAll(); results.close() }
-        saveResults(results, total)
+        saveResults(results, total, onSaved)
     }
 
     /** Batched writer: saves what [results] delivers (up to 32 photos per transaction) and publishes progress. */
-    private suspend fun saveResults(results: ReceiveChannel<ScannedFile>, total: Int): Pair<Int, Int> {
+    private suspend fun saveResults(results: ReceiveChannel<ScannedFile>, total: Int, onSaved: (Int, Int) -> Unit) {
         val startNs = System.nanoTime()
         var scanned = 0
         var facesFound = 0
@@ -409,16 +550,16 @@ class FaceScannerManager private constructor(private val appContext: Context) {
             val saved = withContext(Dispatchers.IO) { database.saveBatch(batch) }
             for ((k, file) in batch.withIndex()) {
                 store.removeFile(file.path)
-                for ((j, face) in file.faces.withIndex()) store.add(saved[k][j], file.path, 0L, face.quality, face.embedding)
+                for ((j, face) in file.faces.withIndex()) store.add(saved[k][j], file.path, 0L, face.quality, face.embedding, file.content)
                 facesFound += file.faces.size
             }
             scanned += batch.size
+            onSaved(batch.size, batch.sumOf { it.faces.size })
             val seconds = max(0.001f, (System.nanoTime() - startNs) / 1e9f)
             _status.value = if (paused.value) ScanStatus.Paused(scanned, total, facesFound)
             else ScanStatus.Scanning(scanned, total, facesFound, File(batch.last().path).name, scanned / seconds)
             batch.clear()
         }
-        return Pair(scanned, facesFound)
     }
 
     /**
@@ -450,16 +591,25 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         // freeze a wrong merge or a split. This costs a neighbour search over those faces each time.
         val kept = withContext(Dispatchers.IO) { database.keptPersonIds() }
         val notSame = withContext(Dispatchers.IO) { database.notSamePairs() }
-        val rejections = rejectionsByRow()
+        // Of several copies of a photo one is grouped (the others sit out as if dismissed), then all follow it
+        val copies = store.copies()
+        val rejections = rejectionsByRow(copies)
+        val before = copies.keys.associateWith { store.personOf(it) }
         // Person ids only ever grow, so a rejection can never point at a different, later person.
         val highWater = database.getMeta(MAX_PERSON_ID_KEY)?.toLongOrNull() ?: 0L
         val nextId = maxOf(database.maxPersonId(), store.maxPersonId(), highWater) + 1
         var lastPublish = 0L
-        val res = clusterer.run(store, neighborFinder, named, rejections, nextId, kept, notSame) { done, total ->
-            val now = System.currentTimeMillis()
-            if (now - lastPublish > 300) { lastPublish = now; _status.value = ScanStatus.Grouping(done, total) }
+        val res = try {
+            for (copy in copies.keys) store.setPerson(copy, -1L)
+            clusterer.run(store, neighborFinder, named, rejections, nextId, kept, notSame) { done, total ->
+                val now = System.currentTimeMillis()
+                if (now - lastPublish > 300) { lastPublish = now; _status.value = ScanStatus.Grouping(done, total) }
+            }
+        } finally {
+            for ((copy, main) in copies) store.setPerson(copy, store.personOf(main))
         }
-        val changed = res.changedRows.map { store.faceId(it) to store.personOf(it) }
+        val changed = res.changedRows.map { store.faceId(it) to store.personOf(it) } +
+            copies.keys.filter { store.personOf(it) != before[it] }.map { store.faceId(it) to store.personOf(it) }
         val covers = res.coverRowByPerson.mapValues { store.faceId(it.value) }
         withContext(Dispatchers.IO) {
             database.applyClustering(changed, res.faceCountByPerson, covers)
@@ -476,14 +626,14 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     /** Nothing new was indexed and the grouping is current: skip the (neighbour-search heavy) regrouping. */
     private fun needsGrouping(scanned: Int): Boolean = scanned > 0 || database.getMeta(CLUSTER_ALGO_KEY) != CLUSTER_ALGO
 
-    /** DB rejections (by face id) translated to store rows. */
-    private fun rejectionsByRow(): Map<Int, Set<Long>> {
+    /** DB rejections (by face id) translated to store rows; those of a further copy of a photo count for the grouped one. */
+    private fun rejectionsByRow(copies: Map<Int, Int>): Map<Int, Set<Long>> {
         val byFace = database.loadRejections()
         if (byFace.isEmpty()) return emptyMap()
         val out = HashMap<Int, Set<Long>>()
         for (r in 0 until store.size) {
             if (!store.isAlive(r)) continue
-            byFace[store.faceId(r)]?.let { out[r] = it }
+            byFace[store.faceId(r)]?.let { val main = copies[r] ?: r; out[main] = out[main].orEmpty() + it }
         }
         return out
     }
@@ -582,6 +732,14 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         true
     }
 
+    /** Forgets the results kept for deleted photos. Refused (false) while a scan or regrouping runs. */
+    suspend fun forgetDeletedPhotos(): Boolean = withContext(Dispatchers.IO) {
+        if (isScanning()) return@withContext false
+        for (t in database.forgetRemembered()) File(t).delete()
+        database.vacuum()
+        true
+    }
+
     /** Forgets everything face scan stored, names included. Refused (false) while a scan or regrouping runs. */
     suspend fun deleteAllData(): Boolean = withContext(Dispatchers.IO) {
         if (isScanning()) return@withContext false
@@ -613,7 +771,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         }
     }
 
-    /** Photos or folders were deleted: their faces are forgotten; people who lost their cover get a new one. */
+    /** Photos or folders were deleted: their results are only remembered (if they come back); people who lost their cover get a new one. */
     suspend fun onPathsDeleted(paths: List<String>) = withContext(Dispatchers.IO) {
         if (paths.isEmpty()) return@withContext
         val affected = storeMutex.withLock {
@@ -631,7 +789,7 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         if (current != null && rows.any { store.faceId(it) == current }) return
         val best = rows.maxByOrNull { store.qualityOf(it) } ?: return
         val faceId = store.faceId(best)
-        database.applyClustering(emptyList(), mapOf(personId to rows.size), mapOf(personId to faceId))
+        database.applyClustering(emptyList(), mapOf(personId to store.countPhotos(rows)), mapOf(personId to faceId))
         ensureThumbnail(faceId)
     }
 
@@ -640,7 +798,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         if (existing != null && File(existing).exists()) return
         val loc = database.getFaceLocation(faceId) ?: return
         val out = File(thumbDir, "f$faceId.jpg")
-        if (FaceThumbnails.render(File(loc.path), loc.landmarksNorm, out)) database.setThumbnail(faceId, out.absolutePath)
+        val photo = File(RpaFs.filePath(loc.path))
+        if (RpaFs.ensure(photo) && FaceThumbnails.render(photo, loc.landmarksNorm, out)) database.setThumbnail(faceId, out.absolutePath)
     }
 
     fun pauseScan() {
@@ -679,10 +838,17 @@ class FaceScannerManager private constructor(private val appContext: Context) {
     suspend fun searchFaces(embedding: FloatArray, folderPath: String, minSimilarity: Float, maxResults: Int = 300): List<FaceMatch> =
         withContext(Dispatchers.Default) {
             ensureStoreLoaded()
-            val bestPerFile = LinkedHashMap<String, FaceHit>()
-            for (h in store.search(embedding, minSimilarity, folderPath)) bestPerFile.putIfAbsent(store.pathOf(h.row), h)
-            bestPerFile.entries.take(maxResults).map { (path, hit) -> FaceMatch(path, hit.similarity, null) }
+            // copies of a photo match equally well: one is listed, an ordinary file rather than one in an archive
+            val best = LinkedHashMap<String, FaceHit>()
+            for (h in store.search(embedding, minSimilarity, RpaFs.storedPath(folderPath))) {
+                val key = store.photoKey(h.row)
+                val had = best[key]
+                if (had == null || (had.similarity == h.similarity && inArchive(store.pathOf(had.row)) && !inArchive(store.pathOf(h.row)))) best[key] = h
+            }
+            best.values.take(maxResults).map { hit -> FaceMatch(RpaFs.filePath(store.pathOf(hit.row)), hit.similarity, null) }
         }
+
+    private fun inArchive(stored: String) = stored.contains(".rpa/", ignoreCase = true)
 
     /**
      * People in [folderPath] the query face most likely belongs to, best first: average cosine between the query and
@@ -709,6 +875,8 @@ class FaceScannerManager private constructor(private val appContext: Context) {
         private const val KEY_PC_TOKEN = "pc_token"        // old servers' token; removed when the endpoint is edited
         /** Photos on their way to / being analysed by the PC at once; enough to hide Wi-Fi round trips. */
         private const val PC_IN_FLIGHT = 24
+        /** Old photos whose content is learned per saved step. */
+        private const val HASH_BATCH = 500
         private const val PC_RETRY_MS = 15_000L
         @Volatile private var INSTANCE: FaceScannerManager? = null
         fun getInstance(context: Context): FaceScannerManager =
