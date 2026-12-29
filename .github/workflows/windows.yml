@@ -130,7 +130,7 @@ jobs:
           Keys "{ENTER}"
           Keys "{TAB}{TAB}"
           Shot 3-dialog
-          Click 454 473
+          Click 446 443
           Shot 4-mounted
           Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 1

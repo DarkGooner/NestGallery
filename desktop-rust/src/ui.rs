@@ -532,7 +532,7 @@ fn show_toast(ctx: &egui::Context) {
     let s = ctx.screen_rect();
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("toast")));
     let g = p.layout(text.clone(), reg(14.0), TEXT, (s.width() * 0.7).min(640.0));
-    let r = Rect::from_center_size(egui::pos2(s.center().x, s.max.y - 44.0 - g.size().y / 2.0), g.size() + vec2(40.0, 24.0));
+    let r = Rect::from_center_size(egui::pos2(s.center().x, s.max.y - if ops::clip().is_some() { 104.0 } else { 44.0 } - g.size().y / 2.0), g.size() + vec2(40.0, 24.0));
     p.rect(r, 14.0, CONTAINER, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
     p.galley(r.min + vec2(20.0, 12.0), g, TEXT);
 }
