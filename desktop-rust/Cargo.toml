@@ -1,0 +1,55 @@
+[package]
+name = "nestgallery"
+version = "2.0.0"
+edition = "2024"
+build = "build.rs"
+
+[[bin]]
+name = "NestGallery"
+path = "src/main.rs"
+
+[dependencies]
+egui = { version = "0.31", default-features = false, features = ["default_fonts", "bytemuck"] }
+egui-winit = { version = "0.31", default-features = false, features = ["clipboard", "x11"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
+bytemuck = "1"
+egui-phosphor = { version = "0.9", default-features = false, features = ["regular"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "webp", "bmp", "jpeg"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+jpeg-encoder = "0.6"
+fast_image_resize = "5"
+kamadak-exif = "0.6"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1_smol = "1"
+flate2 = "1"
+memmap2 = "0.9"
+libloading = "0.8"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std"] }
+notify = "8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Graphics_Imaging", "Win32_System_Power", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+strip = true
+
+[profile.dev]
+debug = false
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

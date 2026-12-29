@@ -172,7 +172,26 @@ Android's own photo picker (Chrome, Firefox, most apps) never lists other apps a
 person's menu and every selection overflow have "Add to / Remove from Favourites (photo picker)" (`ui/PickerFavorites.kt`,
 `MediaStore.createFavoriteRequest`, system confirm dialog, no copies): picker -> Collections -> Favourites.
 
-## Windows app (branch `windows`, `desktop/`; added 2026-12-27)
+## Windows app in Rust (branch `windows`, `desktop-rust/`; 2026-12-29) - this is what CI builds
+
+Rewrite of the Kotlin desktop app below for low memory (the user saw 600-800 MB with the JVM). Same data folder, preference
+files and databases, so it takes over where the Kotlin app stopped. Shares nothing with `app/` but the model files and
+`tools/nvidia-server`: port changes by hand. Face DB is still schema v5 (content recognition of `NVIDIA` is not ported).
+
+- No GPU driver is loaded: egui makes triangles, `raster.rs` draws them on the CPU into the window (`win.rs`, winit +
+  softbuffer), only when something changed (`base::repaint()`). Pictures are cached at exactly their size on screen
+  (`tex.rs`, budget = 2.5 windows of pixels). Don't add eframe / glow / wgpu.
+- What needs a lot of memory for a moment runs in a child process of the same exe that ends afterwards: `--video-helper`
+  (video thumbnails, durations), `--nsfw-helper N`. The face engine is the Python `server.py` as before.
+- SQLite is the only source of truth; the int8 embeddings are loaded for grouping / search / questions and then dropped.
+- Modules: `base` (prefs, mounts, helpers), `fsx`, `rpa`, `library`, `ops` (files), `img`, `vlc`, `facedb` / `cluster` / `faces`,
+  `nsfw`, then the UI: `ui` (App, side bar, menus, dialogs, photo grid), `screens`, `people`, `nsfw_ui`, `viewer`, `settings`.
+- One exe: `--pack <dir> <exe> <out>` appends models, VLC, onnxruntime.dll and scripts; `payload.rs` unpacks them once per
+  version to `NestGallery-data/app/<version>` and removes other versions.
+- `cargo test`, `cargo run` in `desktop-rust` (Linux needs libvlc5, libxkbcommon-x11-0 and `ORT_DYLIB_PATH`); Windows code:
+  `cargo check --target x86_64-pc-windows-gnu` with mingw. Test variables as below. The dev profile builds much faster than release.
+
+## Windows app, Kotlin version (`desktop/`; added 2026-12-27; no longer built by CI)
 
 `NestGallery.exe`: the phone app's own sources, compiled by a separate Gradle build (`desktop/`, Compose Desktop, JDK 21,
 no Android SDK) against small stand-ins for `android.*` / `androidx.*` / `coil.*` / `org.videolan.libvlc`

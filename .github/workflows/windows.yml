@@ -25,12 +25,15 @@ jobs:
           path: .git/lfs
           key: lfs-${{ hashFiles('app/src/main/assets/nudenet_*.onnx') }}
       - run: git lfs pull --include "app/src/main/assets/nudenet_320n.onnx"
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.14.3' }
-      - uses: actions/setup-go@v5
-        with: { go-version: '1.24', cache: false }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop-rust/target
+          key: cargo-${{ hashFiles('desktop-rust/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            cargo-${{ hashFiles('desktop-rust/Cargo.lock') }}-
+            cargo-
 
       - name: VLC (LGPL libraries only)
         run: |
@@ -41,40 +44,45 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { throw "VLC checksum mismatch" }
           Expand-Archive $zip vlc-tmp
           $src = "vlc-tmp/vlc-$v"
-          New-Item -ItemType Directory desktop/vlc | Out-Null
-          Copy-Item "$src/libvlc.dll", "$src/libvlccore.dll", "$src/COPYING.txt" desktop/vlc
-          Copy-Item -Recurse "$src/plugins" desktop/vlc/plugins
+          New-Item -ItemType Directory pack/vlc | Out-Null
+          Copy-Item "$src/libvlc.dll", "$src/libvlccore.dll", "$src/COPYING.txt" pack/vlc
+          Copy-Item -Recurse "$src/plugins" pack/vlc/plugins
           foreach ($d in "gui", "lua", "control", "services_discovery", "stream_out", "access_output", "mux", "visualization", "keystore", "notify") {
-            Remove-Item -Recurse -Force "desktop/vlc/plugins/$d" -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force "pack/vlc/plugins/$d" -ErrorAction SilentlyContinue
           }
 
-      - name: Tests and app
-        run: gradle -p desktop test createDistributable --console=plain
-
-      - name: Current C++ runtime
-        # Java 21 brings an older msvcp140.dll, with which ONNX Runtime's DLL fails to load ("initialization routine failed")
+      - name: ONNX Runtime, models and scripts
         run: |
+          $zip = "onnxruntime-win-x64-1.22.0.zip"
+          curl.exe -L --fail --retry 5 -o $zip "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/$zip"
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da") { throw "ONNX Runtime checksum mismatch" }
+          Expand-Archive $zip ort-tmp
+          Copy-Item (Get-ChildItem ort-tmp -Recurse -Filter onnxruntime.dll) pack
+          # the C++ runtime ONNX Runtime was built for, next to it: not every PC has a new enough one
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
-          $bin = "desktop/build/compose/binaries/main/app/NestGallery/runtime/bin"
-          foreach ($f in Get-ChildItem $crt -Filter *.dll) {
-            $old = Join-Path $bin $f.Name
-            $was = if (Test-Path $old) { (Get-Item $old).VersionInfo.FileVersion } else { "-" }
-            Copy-Item $f.FullName $old -Force
-            "$($f.Name): $was -> $($f.VersionInfo.FileVersion)"
-          }
+          foreach ($f in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") { Copy-Item "$($crt.FullName)\$f" pack }
+          New-Item -ItemType Directory pack/assets, pack/nvidia-server | Out-Null
+          foreach ($m in "nudenet_320n.onnx", "adaface_ir101_gpu.onnx", "adaface_ir101_int8.onnx", "scrfd_500m_640.onnx") { Copy-Item "app/src/main/assets/$m" pack/assets }
+          foreach ($m in "server.py", "make_fp16.py", "setup.ps1") { Copy-Item "tools/nvidia-server/$m" pack/nvidia-server }
+
+      - name: Tests and exe
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+        run: |
+          cd desktop-rust
+          rustc --version
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: One portable exe
         run: |
-          Push-Location desktop/build/compose/binaries/main/app
-          7z a -tzip -mx=7 -bso0 "$env:GITHUB_WORKSPACE/app.zip" NestGallery
-          Pop-Location
-          Push-Location desktop/packaging/launcher
-          go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --icon ../NestGallery.ico --manifest gui --product-name NestGallery --file-description NestGallery --original-filename NestGallery.exe
-          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${{ github.run_number }}-$($env:GITHUB_SHA.Substring(0,7))" -o "$env:GITHUB_WORKSPACE/stub.exe" .
-          Pop-Location
           New-Item -ItemType Directory out | Out-Null
-          cmd /c copy /b stub.exe+app.zip out\NestGallery.exe
+          $exe = "desktop-rust/target/release/NestGallery.exe"
+          $p = Start-Process $exe "--pack pack $exe out/NestGallery.exe" -PassThru -Wait
+          if ($p.ExitCode) { exit 1 }
+          (Get-Item $exe).Length / 1MB
           (Get-Item out/NestGallery.exe).Length / 1MB
 
       - name: Self-test of the finished exe
@@ -88,59 +96,77 @@ jobs:
           Get-Content t/NestGallery-data/self-test.txt
           if ($p.ExitCode -ne 0) { exit 1 }
 
-      - name: Start the window and take screenshots
+      - name: Use the window, take screenshots, measure memory
         run: |
-          $env:NESTGALLERY_FOLDER = "$pwd\desktop\packaging\testmedia"
-          Start-Process t/NestGallery.exe
-          Start-Sleep 20
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          Add-Type 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e); }'
+          Add-Type 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,int d,int e); }'
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
             $bmp.Save("$pwd\shot-$name.png")
+            Get-Process NestGallery -ErrorAction SilentlyContinue | ForEach-Object { "{0,-14} working set {1,6:n1} MB, private {2,6:n1} MB, cpu {3:n1} s" -f $name, ($_.WorkingSet64/1MB), ($_.PrivateMemorySize64/1MB), $_.CPU }
           }
-          Shot 1
-          if (-not (Get-Process NestGallery -ErrorAction SilentlyContinue)) { throw "the app is not running" }
-          Get-Process NestGallery | ForEach-Object { "$($_.Id) $($_.Path) window: '$($_.MainWindowTitle)' $([int]($_.WorkingSet64/1MB)) MB" }
-          Get-Process NestGallery | Stop-Process -Force
-          Remove-Item Env:NESTGALLERY_FOLDER
-          Start-Sleep 2
-
-          # a first start as the user sees it: choose the folder in Windows' own dialog, then open a photo and the video
-          function Click($x, $y) { [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [M]::mouse_event(4,0,0,0,0); Start-Sleep 3 }
-          function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep 3 }
+          function Click($x, $y) { [M]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [M]::mouse_event(4,0,0,0,0); Start-Sleep 2 }
+          function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep 2 }
+          $media = "$pwd\desktop\packaging\testmedia"
+          # a library to scroll through: 600 different 12-megapixel photos
+          New-Item -ItemType Directory lib | Out-Null
+          $src = [System.Drawing.Image]::FromFile("$media\astronaut.jpg")
+          $one = New-Object System.Drawing.Bitmap 4000, 3000
+          $g = [System.Drawing.Graphics]::FromImage($one); $g.DrawImage($src, 0, 0, 4000, 3000); $g.Dispose()
+          $one.Save("$pwd\lib\p0.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          1..599 | ForEach-Object { Copy-Item lib/p0.jpg "lib/p$_.jpg" }
+          # maximised, so that the clicks below hit
+          New-Item -ItemType Directory -Force t/NestGallery-data/data/prefs | Out-Null
+          Set-Content t/NestGallery-data/data/prefs/window.json '{"max":true}'
           Start-Process t/NestGallery.exe
-          Start-Sleep 12
-          Shot 2-welcome
-          Click 377 504
-          Shot 3-dialog
-          Keys "$pwd\desktop\packaging\testmedia"
-          Keys "{ENTER}"          # steps into the folder
-          Click 454 473           # Select Folder
-          Shot 4-folder
-          Click 90 160
-          Shot 5-photos
-          Click 265 165
-          Shot 6-first
-          Keys "{RIGHT}"
-          Shot 7-second
-          Keys "{ESC}"
-          Click 90 207            # Folders
-          Shot 8-folders
-          Click 775 63            # Mount folder...
-          New-Item -ItemType Directory "$pwd\t2\Second" -Force | Out-Null
-          Copy-Item desktop\packaging\testmedia\astronaut.jpg t2\Second
-          Keys "$pwd\t2\Second"
+          Start-Sleep 5
+          if (-not (Get-Process NestGallery -ErrorAction SilentlyContinue)) { throw "the app is not running" }
+          Shot 1-welcome
+          Click 350 470
+          Shot 2-dialog
+          Keys "$media"
           Keys "{ENTER}"
-          Shot 9-dialog
+          Keys "{TAB}{TAB}"
+          Shot 3-dialog
           Click 454 473
-          Shot 10-two-mounted
-          Click 574 137           # unmount the first
-          Shot 11-unmounted
+          Shot 4-mounted
           Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 1
+
+          $env:NESTGALLERY_FOLDER = "$media;$pwd\lib"
+          Start-Process t/NestGallery.exe
+          Start-Sleep 5
+          Shot 5-albums
+          Click 90 155
+          Shot 6-photos
+          [M]::SetCursorPos(600, 500) | Out-Null
+          1..60 | ForEach-Object { [M]::mouse_event(0x800,0,0,-360,0); Start-Sleep -Milliseconds 100 }
+          Shot 7-scrolled
+          Start-Sleep 10
+          Shot 8-idle
+          Click 400 400
+          Shot 9-photo
+          Keys "{ESC}"
+          Click 90 200
+          Shot 10-folders
+          Click 90 250
+          Shot 11-people
+          Click 90 700
+          Shot 12-settings
+          Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:NESTGALLERY_FOLDER = "$media"
+          Start-Process t/NestGallery.exe
+          Start-Sleep 4
+          Click 290 200
+          Click 270 200
           Start-Sleep 2
+          Shot 13-video
+          Keys "{ESC}"
+          Shot 14-after-video
+          Get-Process NestGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 1
 
       - name: Face engine, installed and run by the app
         if: ${{ inputs.face_engine }}
