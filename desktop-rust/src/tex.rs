@@ -13,7 +13,7 @@ pub type Loader = Box<dyn FnOnce() -> Option<Pic> + Send>;
 /// `size`: what the picture was made for; another wanted size replaces it, shown stretched until the new one is there.
 struct Slot { tex: Option<Arc<Tex>>, id: u64, size: u64, used: u64, asked: Option<u64>, failed: bool }
 #[derive(Default)]
-struct Cache { slots: HashMap<u64, Slot>, queue: Vec<(u64, u64, Loader)>, ids: HashMap<u64, u64>, bytes: usize, workers: usize }
+struct Cache { slots: HashMap<u64, Slot>, queue: Vec<(u64, u64, Loader, u64)>, ids: HashMap<u64, u64>, bytes: usize, workers: usize }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 static MORE: Condvar = Condvar::new();
 static FRAME: AtomicU64 = AtomicU64::new(1);
@@ -39,7 +39,7 @@ pub fn get(key: u64, size: u64, load: impl FnOnce() -> Option<Pic> + Send + 'sta
     let shown = s.tex.as_ref().map(|t| Shown { id: egui::TextureId::User(s.id), w: t.w, h: t.h });
     if s.size != size && s.asked != Some(size) {
         s.asked = Some(size);
-        c.queue.push((key, size, Box::new(load)));
+        c.queue.push((key, size, Box::new(load), frame));
         let most = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(2, 6);
         if c.workers < most && c.workers < c.queue.len() { c.workers += 1; spawn("pictures", work) }
         MORE.notify_one();
@@ -47,11 +47,13 @@ pub fn get(key: u64, size: u64, load: impl FnOnce() -> Option<Pic> + Send + 'sta
     match shown { Some(s) => Got::Ready(s), None => Got::Wait }
 }
 
-/// Loads the newest wish first; what has scrolled away meanwhile isn't loaded at all.
+/// Loads the newest frame's wishes first, in the order they were drawn; what has scrolled away meanwhile isn't loaded at all.
 fn work() {
     let mut c = lock(&CACHE);
     loop {
-        let Some((key, size, load)) = c.queue.pop() else {
+        let newest = c.queue.last().map(|q| q.3).unwrap_or(0);
+        let at = c.queue.partition_point(|q| q.3 < newest);
+        let Some((key, size, load, _)) = (at < c.queue.len()).then(|| c.queue.remove(at)) else {
             let (g, t) = MORE.wait_timeout(c, std::time::Duration::from_secs(3)).unwrap_or_else(|e| e.into_inner());
             c = g;
             if t.timed_out() && c.queue.is_empty() { c.workers -= 1; return }

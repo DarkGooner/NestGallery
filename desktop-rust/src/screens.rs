@@ -94,7 +94,7 @@ impl Gallery {
             let re = ui.interact(c, egui::Id::new(("album", &a.path)), Sense::click()).on_hover_text(if a.path == VIDEOS { "All videos" } else { &a.path });
             let pic = Rect::from_min_size(c.min, vec2(c.width(), c.width()));
             thumb(ui.painter(), pic, &items[a.items[0] as usize].e, 14.0);
-            if re.hovered() { ui.painter().rect_filled(pic, 14.0, Color32::from_white_alpha(14)); }
+            if re.hovered() { ui.painter().rect_filled(pic, 14.0, white(14)); }
             if a.path == VIDEOS { ui.painter().text(pic.min + vec2(12.0, 12.0), Align2::LEFT_TOP, ic::PLAY_CIRCLE, reg(24.0), Color32::WHITE); }
             line(ui, Rect::from_min_size(pic.left_bottom() + vec2(4.0, 7.0), vec2(c.width() - 8.0, 20.0)), &a.name, bold(14.0), TEXT);
             line(ui, Rect::from_min_size(pic.left_bottom() + vec2(4.0, 27.0), vec2(c.width() - 8.0, 18.0)), &plural(a.items.len(), "item"), reg(12.0), DIM);

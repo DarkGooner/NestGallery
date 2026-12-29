@@ -279,7 +279,7 @@ impl Viewer {
             let k = if dur > 0 { pos as f32 / dur as f32 } else { 0.0 };
             let big = s.hovered() || s.dragged();
             let l = Rect::from_center_size(t.center(), vec2(t.width(), if big { 6.0 } else { 4.0 }));
-            p.rect_filled(l, 3.0, Color32::from_white_alpha(80));
+            p.rect_filled(l, 3.0, white(80));
             p.rect_filled(Rect::from_min_max(l.min, pos2(l.min.x + l.width() * k, l.max.y)), 3.0, PRIMARY);
             p.circle_filled(pos2(l.min.x + l.width() * k, y), if big { 8.0 } else { 6.0 }, PRIMARY);
             if let Some(at) = s.hover_pos().or(s.interact_pointer_pos()) && dur > 0 {

@@ -124,7 +124,7 @@ jobs:
           Start-Sleep 5
           if (-not (Get-Process NestGallery -ErrorAction SilentlyContinue)) { throw "the app is not running" }
           Shot 1-welcome
-          Click 350 470
+          Click 309 368
           Shot 2-dialog
           Keys "$media"
           Keys "{ENTER}"
@@ -159,8 +159,9 @@ jobs:
           $env:NESTGALLERY_FOLDER = "$media"
           Start-Process t/NestGallery.exe
           Start-Sleep 4
-          Click 290 200
-          Click 270 200
+          Click 90 114
+          Click 309 200
+          Click 260 150
           Start-Sleep 2
           Shot 13-video
           Keys "{ESC}"

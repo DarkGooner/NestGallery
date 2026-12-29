@@ -551,6 +551,8 @@ pub fn confirm(title: impl Into<String>, text: impl Into<String>, button: &'stat
 
 // ---- widgets ------------------------------------------------------------------------------------------------------------------------------
 
+/// White at this strength (egui's own from_white_alpha is much brighter for small values).
+pub const fn white(a: u8) -> Color32 { Color32::from_rgba_premultiplied(a, a, a, a) }
 pub const UV: Rect = Rect { min: egui::pos2(0.0, 0.0), max: egui::pos2(1.0, 1.0) };
 
 pub fn plain(icon: &str, size: f32) -> egui::Button<'static> { egui::Button::new(RichText::new(icon).size(size)).fill(Color32::TRANSPARENT).min_size(vec2(36.0, 36.0)).corner_radius(18) }
@@ -775,7 +777,7 @@ impl Grid<'_> {
         } else {
             if picked { p.rect_filled(r, 0.0, PICKED); }
             thumb(&p, if picked { r.shrink((r.width() * 0.07).round()) } else { r }, e, if picked { 10.0 } else { 0.0 });
-            if re.hovered() && sel.is_none() { p.rect_filled(r, 0.0, Color32::from_white_alpha(14)); }
+            if re.hovered() && sel.is_none() { p.rect_filled(r, 0.0, white(14)); }
         }
         if e.is_video() {
             let d = (self.corner)(i);
@@ -805,7 +807,7 @@ pub fn pick(app: &mut App, ui: &Ui, re: &Response, e: &Entry, sel: &mut Option<S
     match sel { Some(s) => { flip(s); if s.is_empty() { *sel = None } false } None => true }
 }
 pub fn mark(p: &egui::Painter, c: egui::Pos2, on: bool) {
-    p.circle(c, 9.0, if on { PRIMARY } else { Color32::from_black_alpha(90) }, Stroke::new(1.5_f32, if on { PRIMARY } else { Color32::from_white_alpha(200) }));
+    p.circle(c, 9.0, if on { PRIMARY } else { Color32::from_black_alpha(90) }, Stroke::new(1.5_f32, if on { PRIMARY } else { white(200) }));
     if on { p.text(c, Align2::CENTER_CENTER, ic::CHECK, bold(12.0), ON_PRIMARY); }
 }
 pub fn file_icon(e: &Entry) -> &'static str {
