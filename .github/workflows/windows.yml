@@ -146,6 +146,29 @@ jobs:
           Shot 7-scrolled
           Start-Sleep 10
           Shot 8-idle
+          # select three photos, Ctrl+C, paste them into web pages
+          [System.Windows.Forms.Clipboard]::SetText("older text")
+          [M]::SetCursorPos(400, 300) | Out-Null; Start-Sleep -Milliseconds 300; [M]::mouse_event(8,0,0,0,0); Start-Sleep -Milliseconds 80; [M]::mouse_event(16,0,0,0,0); Start-Sleep 1
+          Click 500 300
+          Click 600 400
+          Keys "^c"
+          Shot 8b-copied
+          $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
+          "clipboard: $($files.Count) files, text: $([System.Windows.Forms.Clipboard]::ContainsText())"; $files
+          if ($files.Count -ne 3 -or [System.Windows.Forms.Clipboard]::ContainsText()) { throw "copying files failed" }
+          Set-Content paste.html '<title>waiting</title><body>paste<script>document.onpaste = e => document.title = "pasted " + e.clipboardData.files.length + " " + [...e.clipboardData.files].map(f => f.type + f.size).join()</script>'
+          foreach ($b in @("msedge", "firefox")) {
+            Start-Process $b "--new-window","file:///$("$pwd".Replace("\","/"))/paste.html"
+            Start-Sleep 12
+            Click 500 400
+            Keys "^v"
+            Start-Sleep 2
+            Shot "8c-paste-$b"
+            "$b title: " + ((Get-Process $b -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).MainWindowTitle -join " | ")
+            Get-Process $b -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+          }
+          Keys "{ESC}"
           Click 400 400
           Shot 9-photo
           Keys "{ESC}"

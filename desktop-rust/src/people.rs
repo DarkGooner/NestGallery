@@ -153,6 +153,13 @@ impl People {
             });
             if icon(ui, ic::COPY, "Copy their photos to a folder", any) { transfer = Some(false) }
             if icon(ui, ic::FOLDER_SIMPLE_PLUS, "Move their photos to a folder", any) { transfer = Some(true) }
+            if ui.add_enabled(any, outlined("Copy")).on_hover_text("Copy their photos to the clipboard (Ctrl+C), to paste into another app").clicked() || (any && !app.busy() && copy_pressed(ui)) {
+                let (sc, ids): (_, Vec<i64>) = (Scope::of(&self.folder), chosen.iter().map(|x| x.id).collect());
+                spawn("share", move || {
+                    let mut f: Vec<String> = ids.iter().flat_map(|id| fdb::photos_of(*id, &sc).unwrap_or_default()).collect();
+                    f.sort(); f.dedup(); share(&f)
+                });
+            }
             if ui.add_enabled(chosen.len() > 1, primary("Merge")).clicked() {
                 let t = chosen.iter().find(|x| !x.name.starts_with("Person ")).or(chosen.iter().max_by_key(|x| x.count)).unwrap().clone();
                 let ids: Vec<i64> = chosen.iter().map(|x| x.id).collect();

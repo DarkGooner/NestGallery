@@ -6,9 +6,9 @@ use crate::{faces, img, nsfw};
 use egui::{vec2, Rect, RichText, Sense, Ui};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
-const KEYS: [(&str, &str); 16] = [("← →  Page Up/Down", "Previous / next photo"), ("Home / End", "First / last photo"), ("Mouse wheel", "Zoom a photo; volume in a video"), ("+  −  0", "Zoom in, out, reset"), ("Double-click", "Zoom to a point"),
+const KEYS: [(&str, &str); 17] = [("← →  Page Up/Down", "Previous / next photo"), ("Home / End", "First / last photo"), ("Mouse wheel", "Zoom a photo; volume in a video"), ("+  −  0", "Zoom in, out, reset"), ("Double-click", "Zoom to a point"),
     ("Space / K", "Play or pause"), ("Ctrl+← →  J L", "Back / forward 10 s"), ("↑ ↓  M", "Volume, mute"), ("F / F11", "Full screen"), ("I", "Details"), ("Ctrl + wheel in Photos", "More or fewer columns"),
-    ("Right-click / Ctrl+click", "Select a photo or folder"), ("Hold left button", "Preview"), ("Esc / Backspace", "Back"), ("Ctrl+F", "Search"), ("F5", "Refresh")];
+    ("Right-click / Ctrl+click", "Select a photo or folder"), ("Ctrl+C", "Copy the selected files, to paste into another app"), ("Hold left button", "Preview"), ("Esc / Backspace", "Back"), ("Ctrl+F", "Search"), ("F5", "Refresh")];
 
 static VERSION: AtomicU64 = AtomicU64::new(1);
 fn changed() { VERSION.fetch_add(1, SeqCst); repaint() }

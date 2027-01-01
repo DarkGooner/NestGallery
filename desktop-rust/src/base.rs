@@ -270,17 +270,38 @@ pub fn keep_awake(system: bool, display: bool) {
     }
 }
 
-/// Copies files to the clipboard, ready to paste into a chat, a mail or an Explorer window.
+/// Copies files (any number) to the Windows clipboard, ready to paste into a chat, a web page, a mail or an Explorer window.
 pub fn share(files: &[String]) {
-    let list: Vec<String> = files.iter().filter(|f| crate::rpa::ensure(f)).cloned().collect();
-    if list.is_empty() { return }
-    #[cfg(windows)] {
-        use clipboard_win::{formats::FileList, Clipboard, Setter};
-        let ok = Clipboard::new_attempts(10).map(|_c| FileList.write_clipboard(&list[..]).is_ok()).unwrap_or(false);
-        if !ok { return toast("The clipboard is busy, try again") }
-    }
+    let list: Vec<String> = files.iter().filter(|f| crate::rpa::ensure_tree(f)).cloned().collect();
+    if list.is_empty() { return toast("Couldn't read the selected files") }
+    #[cfg(windows)] if let Err(e) = clipboard_files(&list) { return toast(format!("The clipboard is busy, try again ({e})")) }
     let what = if list.len() == 1 { file_name(&list[0]).to_string() } else { plural(list.len(), "file") };
-    toast(format!("{what} copied. Paste with Ctrl+V in a chat, a mail or a folder"));
+    let missing = files.len() - list.len();
+    toast(format!("{what} copied. Paste with Ctrl+V in another app{}", if missing > 0 { format!(". {} couldn't be read", plural(missing, "file")) } else { String::new() }));
+}
+
+/// Empties the clipboard first: FileList alone leaves older text or pictures in it, and programs would paste those instead.
+#[cfg(windows)]
+fn clipboard_files(list: &[String]) -> Result<(), String> {
+    use clipboard_win::{formats::FileList, raw, Clipboard, Setter};
+    let _open = Clipboard::new_attempts(10).map_err(|e| e.to_string())?;
+    raw::empty().map_err(|e| e.to_string())?;
+    FileList.write_clipboard(list).map_err(|e| e.to_string())?;
+    // "a copy, not a move" for Explorer and programs that ask
+    if let Some(f) = raw::register_format("Preferred DropEffect") { let _ = raw::set_without_clear(f.get(), &1u32.to_le_bytes()); }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use clipboard_win::{formats, get_clipboard, is_format_avail, set_clipboard};
+    #[test] fn several_files_replace_what_was_on_the_clipboard() {
+        set_clipboard(formats::Unicode, "older text").unwrap();
+        let v = vec![r"C:\a b\1.jpg".to_string(), r"C:\ünï\2.png".to_string(), r"D:\3.webp".to_string()];
+        super::clipboard_files(&v).unwrap();
+        assert_eq!(get_clipboard::<Vec<String>, _>(formats::FileList).unwrap(), v);
+        assert!(!is_format_avail(formats::CF_UNICODETEXT));
+    }
 }
 
 /// Opens a file (or web address) with its default program.

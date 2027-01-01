@@ -317,16 +317,17 @@ impl App {
                         self.pick_folder(&format!("Extract {t} to…"), "Extract here", parent(&files[0]), move |_, d| ops::extract(f, Some(d)));
                     }
                 }
-                if item(ui, ic::SHARE_NETWORK, "Copy files to clipboard", any) { let f = files.clone(); spawn("share", move || share(&f)) }
                 if item(ui, ic::PENCIL_SIMPLE, "Rename", write && files.len() == 1) { self.rename_file(&files[0]); done = true }
                 if item(ui, ic::SCISSORS, "Cut", write) { ops::set_clip(files.clone(), true); done = true }
-                if item(ui, ic::COPY, "Copy", any) { ops::set_clip(files.clone(), false); done = true }
+                if item(ui, ic::COPY, "Copy", any) { ops::set_clip(files.clone(), false); copy_files(files.clone()); done = true }
                 if item(ui, ic::INFO, "Properties", any) { self.ask(Dialog::Properties(files.clone(), Default::default())) }
             });
             if icon(ui, ic::TRASH, "Delete", write) { self.ask_delete(files.clone()); done = true }
             for (i, tip, on, mv) in [(ic::COPY, "Copy to folder", any, false), (ic::FOLDER_SIMPLE_PLUS, "Move to folder", write, true)] {
                 if icon(ui, i, tip, on) { let f = files.clone(); self.transfer(f, mv, "items"); done = true }
             }
+            let b = ui.add_enabled(any, primary("Copy")).on_hover_text("Copy to the clipboard (Ctrl+C), to paste into another app");
+            if b.clicked() || (any && !self.busy() && copy_pressed(ui)) { copy_files(files.clone()) }
         });
         if close || done { *sel = None }
     }
@@ -564,6 +565,11 @@ pub fn icon(ui: &mut Ui, i: &str, tip: &str, on: bool) -> bool {
 }
 static BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn back_button(ui: &mut Ui) { if icon(ui, ic::ARROW_LEFT, "Back (Esc)", true) { BACK.store(true, SeqCst) } }
+/// Ctrl+C outside a text field (egui reports it as its own event, not as a key).
+pub fn copy_pressed(ui: &Ui) -> bool {
+    !ui.ctx().wants_keyboard_input() && ui.input_mut(|i| { let n = i.events.len(); i.events.retain(|e| !matches!(e, egui::Event::Copy)); i.events.len() < n })
+}
+pub fn copy_files(files: Vec<String>) { spawn("share", move || share(&files)) }
 pub fn primary(t: &str) -> egui::Button<'static> { egui::Button::new(RichText::new(t).color(ON_PRIMARY).font(bold(14.0))).fill(PRIMARY).corner_radius(18) }
 pub fn outlined(t: &str) -> egui::Button<'static> { egui::Button::new(RichText::new(t).color(PRIMARY)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, OUTLINE)).corner_radius(18) }
 pub fn flat(t: &str) -> egui::Button<'static> { egui::Button::new(RichText::new(t).color(PRIMARY)).fill(Color32::TRANSPARENT).corner_radius(18) }

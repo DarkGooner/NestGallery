@@ -85,7 +85,7 @@ impl Viewer {
                     title(ui, &format!("{} / {}  ·  {}", self.at + 1, thousands(self.items.len()), e.name()), &sub);
                 }, |ui| {
                     if icon(ui, ic::INFO, "Details (I)", true) { app.ask(Dialog::Details { path: e.path.to_string(), facts: Default::default() }) }
-                    if icon(ui, ic::SHARE_NETWORK, "Copy the file to the clipboard", true) { let p = e.path.to_string(); spawn("share", move || share(&[p])) }
+                    if icon(ui, ic::SHARE_NETWORK, "Copy the file to the clipboard (Ctrl+C)", true) { copy_files(vec![e.path.to_string()]) }
                     if icon(ui, if app.full { ic::CORNERS_IN } else { ic::CORNERS_OUT }, "Full screen (F)", true) { app.full = !app.full }
                     if !rpa::is_virtual(&e.path) && icon(ui, ic::FOLDER_OPEN, "Show its folder", true) { let d = parent(&e.path).to_string(); app.full = false; app.act(move |a| a.open_folder(&d)) }
                 });
@@ -114,6 +114,7 @@ impl Viewer {
         if k(none, Key::Home) { self.goto(0) }
         if k(none, Key::End) { self.goto(self.items.len() - 1) }
         if k(none, Key::F) { app.full = !app.full }
+        if copy_pressed(ui) { copy_files(vec![e.path.to_string()]) }
         if k(none, Key::I) { app.ask(Dialog::Details { path: e.path.to_string(), facts: Default::default() }) }
         if v {
             if k(none, Key::Space) || k(none, Key::K) { self.play_pause() }
