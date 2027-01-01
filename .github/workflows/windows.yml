@@ -158,7 +158,11 @@ jobs:
           if ($files.Count -ne 3 -or [System.Windows.Forms.Clipboard]::ContainsText()) { throw "copying files failed" }
           Set-Content paste.html '<title>waiting</title><body>paste<script>document.onpaste = e => document.title = "pasted " + e.clipboardData.files.length + " " + [...e.clipboardData.files].map(f => f.type + f.size).join()</script>'
           foreach ($b in @("msedge", "firefox")) {
-            Start-Process $b "--new-window","file:///$("$pwd".Replace("\","/"))/paste.html"
+            # a fresh profile without the first-start screens
+            New-Item -ItemType Directory -Force "web-$b" | Out-Null
+            Set-Content "web-$b/user.js" 'user_pref("browser.preonboarding.enabled", false); user_pref("browser.aboutwelcome.enabled", false); user_pref("datareporting.policy.dataSubmissionEnabled", false); user_pref("browser.shell.checkDefaultBrowser", false);'
+            $o = if ($b -eq "msedge") { "--no-first-run", "--disable-sync", "--user-data-dir=$pwd\web-$b" } else { "-no-remote", "-profile", "$pwd\web-$b" }
+            Start-Process $b ($o + "file:///$("$pwd".Replace("\","/"))/paste.html")
             Start-Sleep 12
             Click 500 400
             Keys "^v"
